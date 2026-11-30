@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/logo.png" alt="Nutcracker Logo" width="180" style="border-radius: 24px;" />
+  <img src="assets/logo.png" alt="Nutcracker Logo" width="260" style="border-radius: 24px;" />
   <h1>Nutcracker 🔐</h1>
   <p><strong>A lightweight, ultra-secure native desktop API key manager built with Tauri v2 + Rust</strong></p>
   <p><em>"Like the nutcracker bird caching thousands of seeds across the wild, Nutcracker securely stores, encrypts, and retrieves all your API keys with absolute precision."</em></p>
@@ -15,6 +15,10 @@
     <img src="https://img.shields.io/badge/Encryption-AES--256--GCM-green?style=flat-square" alt="Encryption" />
     <img src="https://img.shields.io/badge/KDF-PBKDF2--SHA256%20(310k)-purple?style=flat-square" alt="KDF" />
     <img src="https://img.shields.io/badge/Memory%20Footprint-~30MB-emerald?style=flat-square" alt="Memory" />
+  </p>
+
+  <p>
+    <img src="assets/banner.jpg" alt="Nutcracker Banner" width="100%" style="border-radius: 16px;" />
   </p>
 </div>
 

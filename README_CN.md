@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/logo.png" alt="Nutcracker Logo" width="180" style="border-radius: 24px;" />
+  <img src="assets/logo.png" alt="Nutcracker Logo" width="260" style="border-radius: 24px;" />
   <h1>Nutcracker 🔐</h1>
   <p><strong>基于 Tauri v2 + Rust 构建的超轻量、金融级安全本地 API 密钥管理器</strong></p>
   <p><em>“如同星鸦在荒野中藏匿数万颗种子并精准取回，Nutcracker 以极高精度安全加密、存储和检索你的所有 API 密钥。”</em></p>
@@ -15,6 +15,10 @@
     <img src="https://img.shields.io/badge/加密算法-AES--256--GCM-green?style=flat-square" alt="加密" />
     <img src="https://img.shields.io/badge/密钥衍生-PBKDF2--SHA256%20(31万次)-purple?style=flat-square" alt="KDF" />
     <img src="https://img.shields.io/badge/常驻内存-~30MB-emerald?style=flat-square" alt="内存" />
+  </p>
+
+  <p>
+    <img src="assets/banner.jpg" alt="Nutcracker Banner" width="100%" style="border-radius: 16px;" />
   </p>
 </div>
 
