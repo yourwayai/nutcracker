@@ -37,7 +37,7 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 - **Tauri v2 Native Desktop Engine**:
   - Leverages macOS WKWebView and Linux WebKitGTK directly—**no Chromium/Node.js bloat**.
   - Tiny memory footprint (**~30MB**) and instant (<50ms) startup time.
-  - Native binary packages as small as **1.8 MB** (Linux) and **3.0 MB** (macOS).
+  - Lightweight native packages: **3.6 MB** (Linux `.deb`) and **6.8 MB** (macOS `.zip`).
 - **Military-Grade Cryptography**:
   - **AES-256-GCM** authenticated symmetric encryption.
   - **PBKDF2-HMAC-SHA256** key derivation with **310,000 iterations** to defeat brute-force dictionary attacks.
@@ -60,11 +60,11 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 Pre-compiled lightweight installation packages are available:
 
 - **macOS (Apple Silicon / arm64)**:
-  - 📀 [Nutcracker-v0.1.0-arm64.dmg](dist/Nutcracker-v0.1.0-arm64.dmg) (3.0 MB) — Drag into `Applications` to install.
-  - 📦 [Nutcracker-v0.1.0-arm64.zip](dist/Nutcracker-v0.1.0-arm64.zip) (2.6 MB) — Portable archive.
+  - 📀 [Nutcracker-v0.2.0-arm64.dmg](dist/Nutcracker-v0.2.0-arm64.dmg) (7.2 MB) — Drag into `Applications` to install.
+  - 📦 [Nutcracker-v0.2.0-arm64.zip](dist/Nutcracker-v0.2.0-arm64.zip) (6.8 MB) — Portable archive.
 - **Linux (x86_64)**:
-  - 🐧 [nutcracker_0.1.0_amd64.deb](dist/nutcracker_0.1.0_amd64.deb) (1.8 MB) — `sudo dpkg -i nutcracker_0.1.0_amd64.deb`
-  - 📦 [Nutcracker-v0.1.0-linux-x86_64.tar.gz](dist/Nutcracker-v0.1.0-linux-x86_64.tar.gz) (2.5 MB) — Portable with `install.sh`.
+  - 🐧 [nutcracker_0.2.0_amd64.deb](dist/nutcracker_0.2.0_amd64.deb) (3.6 MB) — `sudo dpkg -i nutcracker_0.2.0_amd64.deb`
+  - 📦 [Nutcracker-v0.2.0-linux-x86_64.tar.gz](dist/Nutcracker-v0.2.0-linux-x86_64.tar.gz) (4.4 MB) — Portable with `install.sh`.
 
 ### 2. Run from Source
 

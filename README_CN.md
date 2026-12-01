@@ -39,7 +39,7 @@
 - **Tauri v2 + Rust 原生极轻桌面引擎**：
   - 直接调用系统原生渲染内核（macOS WKWebView / Linux WebKitGTK），彻底告别传统 Electron 庞大的 Chromium/Node.js 运行时负担。
   - **极致轻量**：启动时间 < 50ms，常驻内存仅约 **30MB**。
-  - **安装包体积小巧**：Linux 安装包仅 **1.8 MB**，macOS 镜像仅 **3.0 MB**。
+  - **安装包体积小巧**：Linux `.deb` 安装包仅 **3.6 MB**，macOS `.zip` 仅 **6.8 MB**。
 - **高安全级别加密实现**：
   - **AES-256-GCM** 认证对称加密，防篡改、防伪造。
   - **PBKDF2-HMAC-SHA256** 密钥衍生（高达 **310,000 次哈希迭代**），从根源杜绝离线字典与暴力穷举破解。
@@ -62,11 +62,11 @@
 我们为常见操作系统编译了即开即用的独立安装包：
 
 - **macOS（Apple Silicon / arm64）**：
-  - 📀 [Nutcracker-v0.1.0-arm64.dmg](dist/Nutcracker-v0.1.0-arm64.dmg) (3.0 MB) — 打开后直接拖动到 `Applications` 即可安装。
-  - 📦 [Nutcracker-v0.1.0-arm64.zip](dist/Nutcracker-v0.1.0-arm64.zip) (2.6 MB) — 免安装便携压缩包。
+  - 📀 [Nutcracker-v0.2.0-arm64.dmg](dist/Nutcracker-v0.2.0-arm64.dmg) (7.2 MB) — 打开后直接拖动到 `Applications` 即可安装。
+  - 📦 [Nutcracker-v0.2.0-arm64.zip](dist/Nutcracker-v0.2.0-arm64.zip) (6.8 MB) — 免安装便携压缩包。
 - **Linux（x86_64）**：
-  - 🐧 [nutcracker_0.1.0_amd64.deb](dist/nutcracker_0.1.0_amd64.deb) (1.8 MB) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.1.0_amd64.deb`
-  - 📦 [Nutcracker-v0.1.0-linux-x86_64.tar.gz](dist/Nutcracker-v0.1.0-linux-x86_64.tar.gz) (2.5 MB) — 通用 Linux 便携包，内含 `install.sh` 脚本与桌面图标。
+  - 🐧 [nutcracker_0.2.0_amd64.deb](dist/nutcracker_0.2.0_amd64.deb) (3.6 MB) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.2.0_amd64.deb`
+  - 📦 [Nutcracker-v0.2.0-linux-x86_64.tar.gz](dist/Nutcracker-v0.2.0-linux-x86_64.tar.gz) (4.4 MB) — 通用 Linux 便携包，内含 `install.sh` 脚本与桌面图标。
 
 ### 2. 源码构建与运行
 
