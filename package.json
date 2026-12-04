@@ -4,7 +4,8 @@
   "description": "API Key Manager - Securely manage your platform API keys",
   "main": "src/server.py",
   "scripts": {
-    "start": "python3 src/server.py"
+    "start": "python3 src/server.py",
+    "build": "mkdir -p dist && cp -r src/renderer/. dist/"
   },
   "keywords": [
     "api",
