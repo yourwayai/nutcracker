@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    name="description"
+    content="Nutcracker（星鸦）— 基于 Tauri v2 + Rust 构建的超轻量、AES-256-GCM 本地加密 API 密钥管理器，支持 macOS 与 Linux。"
+  />
+  <title>Nutcracker — 本地优先的加密 API 密钥管理器</title>
+  <link rel="icon" type="image/png" href="assets/app-cover.png" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a href="#hero-title" class="skip-link visually-hidden" data-i18n="skipLink">跳转到正文内容</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand" aria-label="Nutcracker 首页" data-i18n-aria="brandAria">
+        <img
+          src="assets/app-cover.png"
+          alt=""
+          class="brand-icon"
+          width="36"
+          height="36"
+        />
+        <span class="brand-name">Nutcracker</span>
+        <span class="brand-badge">v0.2.0</span>
+      </a>
+
+      <nav class="primary-nav" aria-label="Primary">
+        <ul>
+          <li><a href="#features" data-i18n="navFeatures">核心特性</a></li>
+          <li><a href="#security" data-i18n="navSecurity">安全架构</a></li>
+          <li><a href="#download" data-i18n="navDownload">下载安装</a></li>
+          <li><a href="#quickstart" data-i18n="navQuickstart">快速开始</a></li>
+        </ul>
+      </nav>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          id="lang-toggle"
+          class="btn btn-ghost btn-sm"
+          aria-pressed="false"
+          data-i18n="langToggle"
+        >EN</button>
+        <a
+          href="https://github.com/yourwayai/nutcracker"
+          class="btn btn-outline btn-sm"
+          target="_blank"
+          rel="noopener noreferrer"
+        >GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span data-i18n="heroEyebrow">Tauri v2 + Rust · 本地优先 · MIT 开源</span>
+          </p>
+          <h1 id="hero-title" tabindex="-1" data-i18n="heroTitle">
+            安全守护每一把<span class="accent-text">仅展示一次</span>的 API 密钥
+          </h1>
+          <p class="hero-lead" data-i18n="heroLead">
+            如同星鸦在荒野中藏匿数万颗种子并精准取回，Nutcracker 以 AES-256-GCM 本地加密金库与 ~30MB 原生桌面引擎，零云端依赖守护你的 OpenAI、Anthropic、Gemini、AWS 与 GitHub 凭据。
+          </p>
+          <div class="hero-cta">
+            <a href="#download" class="btn btn-primary" data-i18n="heroDownloadCta">下载 v0.2.0 桌面版</a>
+            <a href="#quickstart" class="btn btn-outline" data-i18n="heroSourceCta">源码构建与文档</a>
+          </div>
+
+          <dl class="metrics-strip">
+            <div class="metric-item">
+              <dt data-i18n="metricRamLabel">常驻内存</dt>
+              <dd>~30 MB</dd>
+            </div>
+            <div class="metric-item">
+              <dt data-i18n="metricLaunchLabel">冷启动耗时</dt>
+              <dd>&lt; 50 ms</dd>
+            </div>
+            <div class="metric-item">
+              <dt data-i18n="metricCryptoLabel">对称加密</dt>
+              <dd>AES-256-GCM</dd>
+            </div>
+            <div class="metric-item">
+              <dt data-i18n="metricKdfLabel">PBKDF2 迭代</dt>
+              <dd>310,000×</dd>
+            </div>
+          </dl>
+        </div>
+
+        <figure class="hero-visual">
+          <img
+            src="assets/banner.jpg"
+            alt="Nutcracker 星鸦守护神主视觉图：Local First. Security First."
+            class="hero-banner"
+            fetchpriority="high"
+            width="1672"
+            height="941"
+          />
+          <figcaption class="visually-hidden" data-i18n="heroCaption">
+            Nutcracker 官方宣传横幅，展示 Local First. Security First. 核心理念。
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features" class="section" aria-labelledby="features-heading">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker" data-i18n="featuresKicker">为什么选择 Nutcracker</p>
+          <h2 id="features-heading" data-i18n="featuresTitle">告别明文备忘录，回归纯本地轻量金库</h2>
+          <p class="section-desc" data-i18n="featuresDesc">
+            现代 AI 与云服务平台生成的密钥通常仅展示一次。Nutcracker 用原生桌面性能取代笨重运行时，把密钥完全留在你自己的设备上。
+          </p>
+        </div>
+
+        <ul class="card-grid card-grid-4">
+          <li class="feature-card">
+            <div class="card-icon" aria-hidden="true">⚡</div>
+            <h3 data-i18n="feat1Title">Tauri v2 原生极轻引擎</h3>
+            <p data-i18n="feat1Desc">
+              直接调用 macOS WKWebView 与 Linux WebKitGTK，摆脱 Chromium/Node.js 体积负担；Linux .deb 仅 3.6 MB，macOS .zip 仅 6.8 MB。
+            </p>
+          </li>
+          <li class="feature-card">
+            <div class="card-icon" aria-hidden="true">🔐</div>
+            <h3 data-i18n="feat2Title">高强度本地密码学</h3>
+            <p data-i18n="feat2Desc">
+              采用 AES-256-GCM 认证加密与 310,000 次 PBKDF2-HMAC-SHA256 密钥衍生，配合 POSIX 0600 权限与原子写入替换，防止金库损坏。
+            </p>
+          </li>
+          <li class="feature-card">
+            <div class="card-icon" aria-hidden="true">🔎</div>
+            <h3 data-i18n="feat3Title">高效暗色工作台</h3>
+            <p data-i18n="feat3Desc">
+              预置 OpenAI、Anthropic、AWS、GitHub、Google、Groq 等主流平台分类，支持实时模糊搜索、掩码脱敏展示、一键复制与 JSON 导出。
+            </p>
+          </li>
+          <li class="feature-card">
+            <div class="card-icon" aria-hidden="true">🔄</div>
+            <h3 data-i18n="feat4Title">双运行时 100% 互通</h3>
+            <p data-i18n="feat4Desc">
+              Rust 原生核心与 Python 3 本地服务双后端镜像兼容，同一份 vault.enc 文件可跨环境无损互解，无任何厂商锁定。
+            </p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Static Interactive UI Showcase -->
+    <section class="section section-alt" aria-labelledby="preview-heading">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker" data-i18n="previewKicker">界面交互预览</p>
+          <h2 id="preview-heading" data-i18n="previewTitle">一眼定位凭据，默认脱敏保护</h2>
+          <p class="section-desc" data-i18n="previewDesc">
+            下方为前端静态界面预览（仅含示例占位数据，实际加密与密钥读写均在本地桌面端完成）。
+          </p>
+        </div>
+
+        <div class="vault-preview" role="region" aria-label="Nutcracker 桌面端界面预览" data-i18n-aria="previewAria">
+          <div class="preview-sidebar">
+            <div class="preview-brand">
+              <img src="assets/app-cover.png" alt="" width="24" height="24" loading="lazy" />
+              <span>Nutcracker</span>
+            </div>
+            <p class="preview-label" data-i18n="previewCatsLabel">平台分类</p>
+            <div class="preview-tabs" role="tablist" aria-label="示例平台筛选" data-i18n-aria="previewTabsAria">
+              <button type="button" class="preview-tab is-active" role="tab" aria-selected="true" data-cat="all" data-i18n="catAll">全部密钥</button>
+              <button type="button" class="preview-tab" role="tab" aria-selected="false" data-cat="OpenAI">OpenAI</button>
+              <button type="button" class="preview-tab" role="tab" aria-selected="false" data-cat="Anthropic">Anthropic</button>
+              <button type="button" class="preview-tab" role="tab" aria-selected="false" data-cat="AWS">AWS</button>
+              <button type="button" class="preview-tab" role="tab" aria-selected="false" data-cat="GitHub">GitHub</button>
+            </div>
+          </div>
+
+          <div class="preview-main">
+            <div class="preview-toolbar">
+              <span class="preview-title" id="preview-view-title" data-i18n="previewAllTitle">全部密钥 (示例)</span>
+              <span class="preview-pill" data-i18n="previewDemoBadge">静态演示数据</span>
+            </div>
+            <ul class="preview-list" id="preview-key-list">
+              <li class="preview-row" data-category="OpenAI">
+                <div>
+                  <div class="row-title">OpenAI · Production</div>
+                  <div class="row-meta">sk-proj-••••••••••••8x9a · <span data-i18n="rowNoteOpenAI">主生产网关调用</span></div>
+                </div>
+                <span class="row-tag">OpenAI</span>
+              </li>
+              <li class="preview-row" data-category="Anthropic">
+                <div>
+                  <div class="row-title">Anthropic · Claude API</div>
+                  <div class="row-meta">sk-ant-••••••••••••3kQ2 · <span data-i18n="rowNoteAnthropic">本地 Coding Agent</span></div>
+                </div>
+                <span class="row-tag">Anthropic</span>
+              </li>
+              <li class="preview-row" data-category="AWS">
+                <div>
+                  <div class="row-title">AWS · ReadOnly Deploy</div>
+                  <div class="row-meta">AKIA••••••••••••7M2P · <span data-i18n="rowNoteAWS">us-east-1 构建凭据</span></div>
+                </div>
+                <span class="row-tag">AWS</span>
+              </li>
+              <li class="preview-row" data-category="GitHub">
+                <div>
+                  <div class="row-title">GitHub · Release Token</div>
+                  <div class="row-meta">ghp_••••••••••••9vL1 · <span data-i18n="rowNoteGitHub">CI 自动发布</span></div>
+                </div>
+                <span class="row-tag">GitHub</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Security & Verification -->
+    <section id="security" class="section" aria-labelledby="security-heading">
+      <div class="container security-grid">
+        <div class="security-visual">
+          <img
+            src="assets/logo.png"
+            alt="Nutcracker 吉祥物：戴礼帽的蓝羽星鸦怀抱带锁孔的金色橡果"
+            class="mascot-img"
+            width="1536"
+            height="1024"
+            loading="lazy"
+          />
+        </div>
+
+        <div class="security-content">
+          <p class="section-kicker" data-i18n="securityKicker">安全与质量保障</p>
+          <h2 id="security-heading" data-i18n="securityTitle">从内存擦除到磁盘落盘，全链路按金融级标准设计</h2>
+          <p class="section-desc" data-i18n="securityDesc">
+            没有任何遥测、没有任何后台联网同步。主密码与派生密钥仅短暂存在于受保护的内存缓冲中，并在作用域结束时主动清零。
+          </p>
+
+          <ul class="spec-list">
+            <li>
+              <strong data-i18n="spec1Title">zeroize 内存主动擦除：</strong>
+              <span data-i18n="spec1Desc">Rust 原生层在作用域结束时自动覆写主密码、32 字节派生密钥及明文缓冲区。</span>
+            </li>
+            <li>
+              <strong data-i18n="spec2Title">原子替换写入与 0600 权限：</strong>
+              <span data-i18n="spec2Desc">金库文件写入临时文件并落盘后再原子替换，避免异常断电造成数据损坏。</span>
+            </li>
+            <li>
+              <strong data-i18n="spec3Title">22 项自动化测试 + 模糊与压测：</strong>
+              <span data-i18n="spec3Desc">覆盖单字节篡改拦截、UTF-8 边界、cargo-fuzz 畸形密文探测及 5,000+ 条密钥轮换压测。</span>
+            </li>
+            <li>
+              <strong data-i18n="spec4Title">标准化结构错误码与无头支持：</strong>
+              <span data-i18n="spec4Desc">支持 --headless、环境变量自定义端口与金库路径，方便隔离多套环境。</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download -->
+    <section id="download" class="section section-alt" aria-labelledby="download-heading">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker" data-i18n="downloadKicker">获取 v0.2.0</p>
+          <h2 id="download-heading" data-i18n="downloadTitle">下载原生轻量安装包</h2>
+          <p class="section-desc" data-i18n="downloadDesc">
+            所有安装包均直接托管于 GitHub Releases（v0.2.0），原生支持 macOS 与 Linux。
+          </p>
+        </div>
+
+        <div class="download-grid">
+          <article class="download-card">
+            <div class="download-header">
+              <h3>macOS (Apple Silicon / arm64)</h3>
+              <span class="platform-pill">WKWebView</span>
+            </div>
+            <p class="download-note" data-i18n="macNote">原生调用 macOS WKWebView，无 Chromium 额外开销。</p>
+            <ul class="download-links">
+              <li>
+                <a
+                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.dmg"
+                  class="download-btn"
+                >
+                  <span>Nutcracker-v0.2.0-arm64.dmg</span>
+                  <span class="file-meta">7.2 MB · DMG</span>
+                </a>
+              </li>
+              <li>
+                <a
+                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.zip"
+                  class="download-btn"
+                >
+                  <span>Nutcracker-v0.2.0-arm64.zip</span>
+                  <span class="file-meta">6.8 MB · Portable</span>
+                </a>
+              </li>
+            </ul>
+          </article>
+
+          <article class="download-card">
+            <div class="download-header">
+              <h3>Linux (x86_64)</h3>
+              <span class="platform-pill">WebKitGTK</span>
+            </div>
+            <p class="download-note" data-i18n="linuxNote">支持 Debian / Ubuntu dpkg 安装或便携 tar.gz 解压即用。</p>
+            <ul class="download-links">
+              <li>
+                <a
+                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/nutcracker_0.2.0_amd64.deb"
+                  class="download-btn"
+                >
+                  <span>nutcracker_0.2.0_amd64.deb</span>
+                  <span class="file-meta">3.6 MB · DEB</span>
+                </a>
+              </li>
+              <li>
+                <a
+                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-linux-x86_64.tar.gz"
+                  class="download-btn"
+                >
+                  <span>Nutcracker-v0.2.0-linux-x86_64.tar.gz</span>
+                  <span class="file-meta">4.4 MB · TAR.GZ</span>
+                </a>
+              </li>
+            </ul>
+          </article>
+        </div>
+
+        <p class="release-all">
+          <a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer" data-i18n="allReleasesLink">
+            在 GitHub Releases 查看 v0.2.0 完整发布说明与校验摘要 →
+          </a>
+        </p>
+      </div>
+    </section>
+
+    <!-- Quick Start & Env -->
+    <section id="quickstart" class="section" aria-labelledby="quickstart-heading">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker" data-i18n="qsKicker">开发者文档</p>
+          <h2 id="quickstart-heading" data-i18n="qsTitle">从源码运行与测试</h2>
+          <p class="section-desc" data-i18n="qsDesc">
+            支持通过 Tauri/Cargo 原生编译运行，或使用零外部依赖的 Python 本地服务模式，并可随时运行自动化测试套件验证。
+          </p>
+        </div>
+
+        <div class="code-grid">
+          <figure class="code-card copyable">
+            <figcaption id="code-run-title" data-i18n="codeRunTitle">源码克隆与运行</figcaption>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button"
+                command="--copy"
+                commandfor="snippet-run"
+                aria-label="复制源码运行命令"
+                data-i18n-aria="copyRunAria"
+              >
+                <svg class="icon-copy" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <svg class="icon-check" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <pre role="region" aria-labelledby="code-run-title" tabindex="0"><code id="snippet-run">git clone https://github.com/yourwayai/nutcracker.git
+cd nutcracker
+./run.sh
+# or: cargo run --release --manifest-path src-tauri/Cargo.toml
+# or: npm start  (python3 src/server.py)</code></pre>
+          </figure>
+
+          <figure class="code-card copyable">
+            <figcaption id="code-test-title" data-i18n="codeTestTitle">运行自动化测试套件</figcaption>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button"
+                command="--copy"
+                commandfor="snippet-test"
+                aria-label="复制测试命令"
+                data-i18n-aria="copyTestAria"
+              >
+                <svg class="icon-copy" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <svg class="icon-check" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <pre role="region" aria-labelledby="code-test-title" tabindex="0"><code id="snippet-test">python3 tests/run_all.py
+cargo test --manifest-path src-tauri/Cargo.toml</code></pre>
+          </figure>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <caption data-i18n="envTableCaption">环境变量与 CLI 参数配置说明</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="thEnv">环境变量</th>
+                <th scope="col" data-i18n="thCli">CLI 参数</th>
+                <th scope="col" data-i18n="thDefault">默认值</th>
+                <th scope="col" data-i18n="thDesc">功能说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>NUTCRACKER_PORT</code></th>
+                <td><code>--port, -p</code></td>
+                <td><code>17432</code></td>
+                <td data-i18n="envPortDesc">本地 HTTP 后端端口（传入 0 时由系统自动分配空闲端口）</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>NUTCRACKER_VAULT_FILE</code></th>
+                <td><code>--vault-file</code></td>
+                <td><code>~/.nutcracker/vault.enc</code></td>
+                <td data-i18n="envFileDesc">自定义加密金库文件的完整物理路径</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>NUTCRACKER_VAULT_DIR</code></th>
+                <td><code>--vault-dir</code></td>
+                <td><code>~/.nutcracker</code></td>
+                <td data-i18n="envDirDesc">存储金库文件的目录路径</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>NUTCRACKER_HEADLESS</code></th>
+                <td><code>--no-browser</code>, <code>--headless</code></td>
+                <td data-i18n="envAuto">自动检测</td>
+                <td data-i18n="envHeadlessDesc">禁止自启弹出浏览器；在无图形界面环境或 CI 中自动启用无头模式</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <section class="faq-section" aria-label="常见问题" data-i18n-aria="faqAria">
+          <h3 class="faq-heading" data-i18n="faqHeading">常见问题</h3>
+          <div class="faq-list">
+            <details name="faq">
+              <summary data-i18n="faq1Q">为什么不直接把金库功能放到网站上在线使用？</summary>
+              <p data-i18n="faq1A">
+                Nutcracker 的核心原则是 Local First（纯本地优先）：所有 API 密钥只加密保存在你本机的 ~/.nutcracker/vault.enc 文件中，并由桌面端 Rust 核心或本地 Python 服务在本地加解密，绝不经过第三方服务器或云端。
+              </p>
+            </details>
+            <details name="faq">
+              <summary data-i18n="faq2Q">忘记主密码还能找回吗？</summary>
+              <p data-i18n="faq2A">
+                不能。金库使用你的主密码经 310,000 次 PBKDF2-HMAC-SHA256 衍生密钥后以 AES-256-GCM 加密，没有任何后门或云端重置机制，请务必妥善保管主密码并定期使用导出功能备份。
+              </p>
+            </details>
+            <details name="faq">
+              <summary data-i18n="faq3Q">Rust 桌面版和 Python 本地服务的金库文件通用吗？</summary>
+              <p data-i18n="faq3A">
+                完全通用。两套运行时共用同一套密文格式与参数约定，并由 tests/test_cross_compatibility.py 持续回归验证 100% 互通。
+              </p>
+            </details>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/app-cover.png" alt="" width="28" height="28" loading="lazy" />
+        <div>
+          <strong>Nutcracker</strong>
+          <p data-i18n="footerTagline">Local First. Security First. · MIT License</p>
+        </div>
+      </div>
+      <nav aria-label="Footer">
+        <ul>
+          <li><a href="https://github.com/yourwayai/nutcracker" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+          <li><a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer" data-i18n="footerRelease">v0.2.0 发布页</a></li>
+          <li><a id="footer-docs-link" href="https://github.com/yourwayai/nutcracker/blob/main/README_CN.md" target="_blank" rel="noopener noreferrer" data-i18n="footerDocs">中文文档</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

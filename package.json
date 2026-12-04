@@ -5,7 +5,7 @@
   "main": "src/server.py",
   "scripts": {
     "start": "python3 src/server.py",
-    "build": "mkdir -p dist && cp -r src/renderer/. dist/"
+    "build": "mkdir -p dist && cp -r website/. dist/"
   },
   "keywords": [
     "api",
