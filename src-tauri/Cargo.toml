@@ -2,6 +2,7 @@
 name = "nutcracker"
 version = "0.2.0"
 description = "API Key Manager"
+homepage = "https://ntcrkr.app.tc/"
 edition = "2021"
 
 [build-dependencies]

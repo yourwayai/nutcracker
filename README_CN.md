@@ -5,11 +5,13 @@
   <p><em>“如同星鸦在荒野中藏匿数万颗种子并精准取回，Nutcracker 以极高精度安全加密、存储和检索你的所有 API 密钥。”</em></p>
 
   <p>
+    <a href="https://ntcrkr.app.tc/">🌐 项目官网</a> •
     <a href="README.md">English</a> •
     <a href="README_CN.md">简体中文</a>
   </p>
 
   <p>
+    <a href="https://ntcrkr.app.tc/"><img src="https://img.shields.io/badge/官网-ntcrkr.app.tc-2563eb?style=flat-square" alt="项目官网" /></a>
     <img src="https://img.shields.io/badge/平台支持-macOS%20%7C%20Linux-blue?style=flat-square" alt="平台" />
     <img src="https://img.shields.io/badge/架构选型-Tauri%20v2%20%2B%20Rust-orange?style=flat-square" alt="架构" />
     <img src="https://img.shields.io/badge/加密算法-AES--256--GCM-green?style=flat-square" alt="加密" />
