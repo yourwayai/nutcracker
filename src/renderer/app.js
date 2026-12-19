@@ -30,6 +30,15 @@ function getTauriInvoke() {
   return null;
 }
 
+function errorMessage(e) {
+  if (e == null) return 'Unknown error';
+  if (typeof e === 'string') return e;
+  if (typeof e === 'object') {
+    return e.error || e.message || e.code || JSON.stringify(e);
+  }
+  return String(e);
+}
+
 const vault = {
   async exists() {
     const inv = getTauriInvoke();
@@ -38,7 +47,7 @@ const vault = {
         const exists = await inv('vault_exists');
         return { ok: true, exists: Boolean(exists) };
       } catch (e) {
-        return { ok: false, error: String(e) };
+        return { ok: false, error: errorMessage(e) };
       }
     }
     return api.post('/api/vault/exists');
@@ -50,7 +59,7 @@ const vault = {
         await inv('create_vault', { password: pw });
         return { ok: true };
       } catch (e) {
-        return { ok: false, error: String(e) };
+        return { ok: false, error: errorMessage(e) };
       }
     }
     return api.post('/api/vault/create', { password: pw });
@@ -62,7 +71,7 @@ const vault = {
         const data = await inv('unlock_vault', { password: pw });
         return { ok: true, data };
       } catch (e) {
-        return { ok: false, error: String(e) };
+        return { ok: false, error: errorMessage(e) };
       }
     }
     return api.post('/api/vault/unlock', { password: pw });
@@ -74,7 +83,7 @@ const vault = {
         await inv('save_vault', { password: pw, data });
         return { ok: true };
       } catch (e) {
-        return { ok: false, error: String(e) };
+        return { ok: false, error: errorMessage(e) };
       }
     }
     return api.post('/api/vault/save', { password: pw, data });
@@ -91,7 +100,7 @@ const vault = {
         });
         return { ok: true };
       } catch (e) {
-        return { ok: false, error: String(e) };
+        return { ok: false, error: errorMessage(e) };
       }
     }
     return api.post('/api/vault/change_password', { old_password: oldPw, new_password: newPw });
@@ -103,7 +112,7 @@ const vault = {
         await inv('export_vault', { password: pw, path: path || null });
         return { ok: true };
       } catch (e) {
-        return { ok: false, error: String(e) };
+        return { ok: false, error: errorMessage(e) };
       }
     }
     return api.post('/api/vault/export', { password: pw, path });

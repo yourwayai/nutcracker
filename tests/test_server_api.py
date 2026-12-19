@@ -342,5 +342,37 @@ class TestServerAPI(unittest.TestCase):
             self.assertEqual(res_corrupted.get("code"), ErrorCode.VAULT_CORRUPTED)
 
 
+    def test_10_save_requires_valid_password_and_export_is_private(self):
+        # Saving with a wrong password must be rejected and must NOT re-key the vault
+        res_wrong_save = self._post("/api/vault/save", {
+            "password": "WrongPassword999!",
+            "data": {"entries": [{"id": "evil", "title": "overwrite"}]}
+        })
+        self.assertFalse(res_wrong_save.get("ok"))
+        self.assertEqual(res_wrong_save.get("code"), "AUTH_FAILED")
+
+        # Original password still unlocks and previous data is intact
+        res_unlock = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        self.assertTrue(res_unlock.get("ok"))
+        self.assertEqual(len(res_unlock["data"]["entries"]), 2)
+        self.assertEqual(res_unlock["data"]["entries"][0]["title"], "OpenAI Production")
+
+        # Saving with the correct password still works
+        res_ok_save = self._post("/api/vault/save", {
+            "password": "NewSecretPassword888!",
+            "data": res_unlock["data"]
+        })
+        self.assertTrue(res_ok_save.get("ok"))
+
+        # Plaintext export must be owner-only (0600)
+        export_path = Path(self.temp_dir) / "exported_private.json"
+        export_res = self._post("/api/vault/export", {
+            "password": "NewSecretPassword888!",
+            "path": str(export_path)
+        })
+        self.assertTrue(export_res.get("ok"))
+        self.assertEqual(export_path.stat().st_mode & 0o777, 0o600)
+
+
 if __name__ == '__main__':
     unittest.main()

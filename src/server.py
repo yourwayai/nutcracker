@@ -142,12 +142,21 @@ def save_vault(password: str, data: dict) -> dict:
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, f'Failed to read vault file: {e}')
 
-    if len(raw) < SALT_BYTES:
+    if len(raw) < SALT_BYTES + 12 + 16:
         return error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file.')
 
     salt = raw[:SALT_BYTES]
+    blob = raw[SALT_BYTES:]
     try:
         key = derive_key(password, salt)
+        # Verify the supplied password against the existing ciphertext before
+        # overwriting, otherwise a wrong password would silently re-key the
+        # vault and permanently lock the user out.
+        decrypt(blob, key)
+    except Exception:
+        return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
+
+    try:
         text = json.dumps(data)
         encrypted = encrypt(text, key)
         _write_vault_bytes(salt + encrypted)
@@ -208,7 +217,15 @@ def export_vault(password: str, export_path: str) -> dict:
     try:
         target = Path(export_path).expanduser().resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding='utf-8')
+        # Plaintext export contains raw API keys: create with owner-only 0600
+        # permissions (and tighten pre-existing files before writing).
+        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(text)
         return {'ok': True}
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))

@@ -2,7 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use nutcracker::crypto::{decrypt, derive_key, encrypt, VaultError, NONCE_BYTES, SALT_BYTES};
@@ -105,12 +106,19 @@ fn save_vault(password: String, data: Value) -> Result<(), VaultError> {
         return Err(VaultError::not_found("Vault file not found."));
     }
     let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
-    if raw.len() < SALT_BYTES {
+    if raw.len() < SALT_BYTES + NONCE_BYTES + 16 {
         return Err(VaultError::corrupted("Corrupted vault file"));
     }
 
-    let (salt, _) = raw.split_at(SALT_BYTES);
+    let (salt, existing_blob) = raw.split_at(SALT_BYTES);
     let key = derive_key(&password, salt);
+    // Verify the supplied password against the existing ciphertext before
+    // overwriting; otherwise a wrong password would silently re-key the vault
+    // and permanently lock the user out.
+    let _ = Zeroizing::new(
+        decrypt(existing_blob, &key)
+            .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
+    );
     let payload = Zeroizing::new(
         serde_json::to_string(&data).map_err(|e| VaultError::internal(e.to_string()))?,
     );
@@ -200,7 +208,18 @@ fn export_vault(password: String, path: Option<String>) -> Result<(), VaultError
     if let Some(parent) = target_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::write(&target_path, text.as_bytes()).map_err(|e| VaultError::internal(e.to_string()))?;
+    // Plaintext export contains raw API keys: create with owner-only 0600
+    // permissions and tighten any pre-existing file before writing.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&target_path)
+        .map_err(|e| VaultError::internal(e.to_string()))?;
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    file.write_all(text.as_bytes())
+        .map_err(|e| VaultError::internal(e.to_string()))?;
     Ok(())
 }
 

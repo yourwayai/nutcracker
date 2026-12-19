@@ -62,11 +62,11 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 Pre-compiled lightweight installation packages are available:
 
 - **macOS (Apple Silicon / arm64)**:
-  - 📀 [Nutcracker-v0.2.0-arm64.dmg](dist/Nutcracker-v0.2.0-arm64.dmg) (7.2 MB) — Drag into `Applications` to install.
-  - 📦 [Nutcracker-v0.2.0-arm64.zip](dist/Nutcracker-v0.2.0-arm64.zip) (6.8 MB) — Portable archive.
+  - 📀 [Nutcracker-v0.2.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.dmg) (7.2 MB) — Drag into `Applications` to install.
+  - 📦 [Nutcracker-v0.2.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.zip) (6.8 MB) — Portable archive.
 - **Linux (x86_64)**:
-  - 🐧 [nutcracker_0.2.0_amd64.deb](dist/nutcracker_0.2.0_amd64.deb) (3.6 MB) — `sudo dpkg -i nutcracker_0.2.0_amd64.deb`
-  - 📦 [Nutcracker-v0.2.0-linux-x86_64.tar.gz](dist/Nutcracker-v0.2.0-linux-x86_64.tar.gz) (4.4 MB) — Portable with `install.sh`.
+  - 🐧 [nutcracker_0.2.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/nutcracker_0.2.0_amd64.deb) (3.6 MB) — `sudo dpkg -i nutcracker_0.2.0_amd64.deb`
+  - 📦 [Nutcracker-v0.2.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-linux-x86_64.tar.gz) (4.4 MB) — Portable with `install.sh`.
 
 ### 2. Run from Source
 
@@ -118,7 +118,7 @@ python3 tests/run_all.py
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-**Key Test Coverage (22 Test Cases):**
+**Key Test Coverage (23 Test Cases):**
 - **Zero-Pollution Test Isolation**: Tests run in an isolated temporary directory with dynamic ephemeral port allocation (`find_free_port()`), guaranteeing zero collision and zero impact on your production `~/.nutcracker/vault.enc`.
 - **Intelligent Headless Auto-Detection**: Validates CLI `--headless` flag and environment auto-detection across CI, non-TTY pipes, and headless servers without graphical displays.
 - **Standardized API Error Codes**: Structured `{ ok: false, code: "...", error: "..." }` responses aligned across Python and Rust (`AUTH_FAILED`, `VAULT_CORRUPTED`, `VAULT_NOT_FOUND`, `INVALID_ARGUMENT`).

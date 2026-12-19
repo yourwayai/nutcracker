@@ -64,11 +64,11 @@
 我们为常见操作系统编译了即开即用的独立安装包：
 
 - **macOS（Apple Silicon / arm64）**：
-  - 📀 [Nutcracker-v0.2.0-arm64.dmg](dist/Nutcracker-v0.2.0-arm64.dmg) (7.2 MB) — 打开后直接拖动到 `Applications` 即可安装。
-  - 📦 [Nutcracker-v0.2.0-arm64.zip](dist/Nutcracker-v0.2.0-arm64.zip) (6.8 MB) — 免安装便携压缩包。
+  - 📀 [Nutcracker-v0.2.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.dmg) (7.2 MB) — 打开后直接拖动到 `Applications` 即可安装。
+  - 📦 [Nutcracker-v0.2.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.zip) (6.8 MB) — 免安装便携压缩包。
 - **Linux（x86_64）**：
-  - 🐧 [nutcracker_0.2.0_amd64.deb](dist/nutcracker_0.2.0_amd64.deb) (3.6 MB) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.2.0_amd64.deb`
-  - 📦 [Nutcracker-v0.2.0-linux-x86_64.tar.gz](dist/Nutcracker-v0.2.0-linux-x86_64.tar.gz) (4.4 MB) — 通用 Linux 便携包，内含 `install.sh` 脚本与桌面图标。
+  - 🐧 [nutcracker_0.2.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/nutcracker_0.2.0_amd64.deb) (3.6 MB) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.2.0_amd64.deb`
+  - 📦 [Nutcracker-v0.2.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-linux-x86_64.tar.gz) (4.4 MB) — 通用 Linux 便携包，内含 `install.sh` 脚本与桌面图标。
 
 ### 2. 源码构建与运行
 
@@ -111,7 +111,7 @@ Nutcracker 原生支持通过环境变量与 CLI 参数灵活定制存储路径�
 
 ## 🧪 自动化测试与质量保障
 
-Nutcracker 包含覆盖 22 个测试用例的全流程自动化回归套件，严格保证金融级加密安全、API 契约以及双运行时数据零锁死互通：
+Nutcracker 包含覆盖 23 个测试用例的全流程自动化回归套件，严格保证金融级加密安全、API 契约以及双运行时数据零锁死互通：
 
 ```bash
 # 执行完整统一测试套件（Python + Rust + 服务端 API）
