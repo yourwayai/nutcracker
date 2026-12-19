@@ -3,20 +3,20 @@
 Unit tests for Nutcracker's cryptographic functions (AES-256-GCM + PBKDF2).
 """
 
-import unittest
 import json
 import os
 import random
 import sys
 import tempfile
 import time
+import unittest
 from pathlib import Path
 
 # Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.server import derive_key, encrypt, decrypt, SALT_BYTES, PBKDF2_ITERS
+from src.server import SALT_BYTES, decrypt, derive_key, encrypt
 
 
 class TestCrypto(unittest.TestCase):

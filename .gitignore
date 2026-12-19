@@ -77,3 +77,6 @@ dist/
 # Agent skills
 .agents/
 skills-lock.json
+
+# WorkBuddy workspace memory
+.workbuddy-ai/

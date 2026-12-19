@@ -1,0 +1,15 @@
+# Pragmatic lint profile for Nutcracker:
+# - E4/E7/E9/F: syntax errors, undefined names, unused imports
+# - I: import sorting
+# - UP: safe Python 3.10+ modernization
+# Intentional patterns (broad exception handling around vault crypto/I/O,
+# assertRaises(Exception) in tests, silent cleanup on best-effort chmod) are
+# outside this profile and remain a deliberate design choice.
+target-version = "py312"
+
+[lint]
+select = ["E4", "E7", "E9", "F", "I", "UP"]
+
+[lint.per-file-ignores]
+# Tests insert PROJECT_ROOT into sys.path before importing src.server
+"tests/*.py" = ["E402"]

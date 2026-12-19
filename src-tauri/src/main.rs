@@ -164,7 +164,9 @@ fn change_password(old_password: String, new_password: String) -> Result<(), Vau
     let old_password = Zeroizing::new(old_password);
     let new_password = Zeroizing::new(new_password);
     if old_password.is_empty() || new_password.is_empty() {
-        return Err(VaultError::invalid_argument("Both old and new passwords are required."));
+        return Err(VaultError::invalid_argument(
+            "Both old and new passwords are required.",
+        ));
     }
     if new_password.chars().count() < MIN_PASSWORD_LEN {
         return Err(VaultError::invalid_argument(
@@ -222,16 +224,14 @@ fn export_vault(password: String, path: Option<String>) -> Result<(), VaultError
 
     let target_path = match path {
         Some(p) if !p.trim().is_empty() => {
-            let expanded = if p.starts_with("~/") {
-                if let Some(h) = dirs::home_dir() {
-                    h.join(&p[2..])
-                } else {
-                    PathBuf::from(p)
+            if let Some(stripped) = p.strip_prefix("~/") {
+                match dirs::home_dir() {
+                    Some(h) => h.join(stripped),
+                    None => PathBuf::from(p),
                 }
             } else {
                 PathBuf::from(p)
-            };
-            expanded
+            }
         }
         _ => dirs::home_dir()
             .map(|h| h.join("nutcracker-export.json"))
@@ -326,8 +326,8 @@ mod tests {
 
     #[test]
     fn test_large_vault_5000_entries_reencryption_and_atomic_write() {
-        let temp_dir = std::env::temp_dir()
-            .join(format!("nutcracker_rust_stress_{}", rand::random::<u32>()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("nutcracker_rust_stress_{}", rand::random::<u32>()));
         let vault_path = temp_dir.join("vault.enc");
 
         // Build 5,200 synthetic API key entries
@@ -405,8 +405,8 @@ mod tests {
         let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
         let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
 
-        let temp_dir = std::env::temp_dir()
-            .join(format!("nutcracker_cmd_test_{}", rand::random::<u32>()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("nutcracker_cmd_test_{}", rand::random::<u32>()));
         let vault_path = temp_dir.join("vault.enc");
         std::env::set_var("NUTCRACKER_VAULT_FILE", &vault_path);
 
@@ -418,7 +418,9 @@ mod tests {
         create_vault("CommandPass123!".to_string()).expect("create_vault failed");
         assert!(vault_exists());
         assert_eq!(
-            unlock_vault("WrongPass123!".to_string()).unwrap_err().code(),
+            unlock_vault("WrongPass123!".to_string())
+                .unwrap_err()
+                .code(),
             "AUTH_FAILED"
         );
         let data = unlock_vault("CommandPass123!".to_string()).expect("unlock failed");
@@ -447,9 +449,12 @@ mod tests {
 
         // change_password validation and rotation
         assert_eq!(
-            change_password("WrongPass123!".to_string(), "NewCommandPass456!".to_string())
-                .unwrap_err()
-                .code(),
+            change_password(
+                "WrongPass123!".to_string(),
+                "NewCommandPass456!".to_string()
+            )
+            .unwrap_err()
+            .code(),
             "AUTH_FAILED"
         );
         assert_eq!(
@@ -458,10 +463,15 @@ mod tests {
                 .code(),
             "INVALID_ARGUMENT"
         );
-        change_password("CommandPass123!".to_string(), "NewCommandPass456!".to_string())
-            .expect("change_password failed");
+        change_password(
+            "CommandPass123!".to_string(),
+            "NewCommandPass456!".to_string(),
+        )
+        .expect("change_password failed");
         assert_eq!(
-            unlock_vault("CommandPass123!".to_string()).unwrap_err().code(),
+            unlock_vault("CommandPass123!".to_string())
+                .unwrap_err()
+                .code(),
             "AUTH_FAILED"
         );
         assert_eq!(

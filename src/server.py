@@ -4,26 +4,22 @@ Nutcracker — API Key Manager
 Local HTTP server backend with AES-256-GCM encryption.
 """
 
+import http.server
 import json
 import os
-import sys
-import hashlib
-import hmac
-import base64
 import secrets
-import struct
-import http.server
+import subprocess
+import sys
+import threading
+import time
 import urllib.parse
 import urllib.request
-import threading
-import subprocess
-import time
 from pathlib import Path
 
 try:
+    from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-    from cryptography.hazmat.primitives import hashes
     CRYPTO_OK = True
 except ImportError:
     CRYPTO_OK = False

@@ -7,23 +7,22 @@ are 100% interoperable and can decrypt each other's vaults.
 
 from __future__ import annotations
 
-import unittest
 import os
-import sys
 import shutil
 import subprocess
+import sys
 import tempfile
+import unittest
 from pathlib import Path
-from typing import Optional
 from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.server import derive_key, encrypt, decrypt, SALT_BYTES
+from src.server import SALT_BYTES, decrypt, derive_key, encrypt
 
 
-def get_cargo_fallback_dirs(home: Optional[Path] = None) -> list[Path]:
+def get_cargo_fallback_dirs(home: Path | None = None) -> list[Path]:
     """Return ordered fallback directories where Cargo may be installed."""
     home_dir = home if home is not None else Path.home()
     candidates: list[Path] = [
@@ -62,8 +61,8 @@ def get_cargo_fallback_dirs(home: Optional[Path] = None) -> list[Path]:
 
 def discover_cargo_binary(
     pgm: str = "cargo",
-    fallback_dirs: Optional[list[Path]] = None,
-) -> Optional[str]:
+    fallback_dirs: list[Path] | None = None,
+) -> str | None:
     """
     Locate the Cargo binary across $CARGO_HOME, PATH, and common toolchain dirs
     (rustup defaults, XDG data dir, asdf/mise shims, Homebrew, and /usr/local/bin).
@@ -92,7 +91,7 @@ def discover_cargo_binary(
     return None
 
 
-def shutil_which(pgm: str) -> Optional[str]:
+def shutil_which(pgm: str) -> str | None:
     """Backward-compatible wrapper around discover_cargo_binary."""
     return discover_cargo_binary(pgm)
 

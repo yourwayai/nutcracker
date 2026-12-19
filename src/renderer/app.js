@@ -94,9 +94,7 @@ const vault = {
       try {
         await inv('change_password', {
           oldPassword: oldPw,
-          old_password: oldPw,
           newPassword: newPw,
-          new_password: newPw,
         });
         return { ok: true };
       } catch (e) {

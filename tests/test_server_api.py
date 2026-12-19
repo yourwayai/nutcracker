@@ -4,17 +4,17 @@ Integration tests for Nutcracker's HTTP server API endpoints.
 Spins up an isolated server instance with a temporary vault directory.
 """
 
-import unittest
-import os
-import sys
 import json
-import time
+import os
 import shutil
-import tempfile
 import socket
-import urllib.request
-import urllib.error
 import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -187,12 +187,13 @@ class TestServerAPI(unittest.TestCase):
         self.assertTrue(export_res.get("ok"))
         self.assertTrue(export_path.exists())
 
-        with open(export_path, "r", encoding="utf-8") as f:
+        with open(export_path, encoding="utf-8") as f:
             exported_data = json.load(f)
         self.assertEqual(len(exported_data.get("entries", [])), 2)
 
     def test_07_headless_auto_detection(self):
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import MagicMock, patch
+
         from src.server import is_headless
 
         # Test explicit NUTCRACKER_NO_BROWSER
@@ -326,7 +327,7 @@ class TestServerAPI(unittest.TestCase):
         self.assertEqual(res_unknown.get("code"), "UNKNOWN_ENDPOINT")
 
         # 4. VAULT_NOT_FOUND (via direct server function with isolated temp dir)
-        from src.server import unlock_vault, ErrorCode
+        from src.server import ErrorCode, unlock_vault
         nonexistent_vault = Path(tempfile.mkdtemp()) / "missing_dir" / "missing_vault.enc"
         with unittest.mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(nonexistent_vault)}):
             res_not_found = unlock_vault("SomePassword123!")

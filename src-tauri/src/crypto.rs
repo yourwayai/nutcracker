@@ -94,8 +94,7 @@ pub fn derive_key(password: &str, salt: &[u8]) -> Zeroizing<[u8; 32]> {
 }
 
 pub fn encrypt(plaintext: &str, key: &[u8; 32]) -> Result<Vec<u8>, VaultError> {
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|e| VaultError::internal(e.to_string()))?;
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| VaultError::internal(e.to_string()))?;
     let mut nonce_bytes = [0u8; NONCE_BYTES];
     rand::thread_rng().fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from_slice(&nonce_bytes);
@@ -115,8 +114,7 @@ pub fn decrypt(blob: &[u8], key: &[u8; 32]) -> Result<String, VaultError> {
         return Err(VaultError::corrupted("Corrupted vault blob (too short)"));
     }
     let (nonce_bytes, ciphertext) = blob.split_at(NONCE_BYTES);
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|e| VaultError::internal(e.to_string()))?;
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| VaultError::internal(e.to_string()))?;
     let nonce = Nonce::from_slice(nonce_bytes);
 
     let plaintext = cipher
@@ -244,7 +242,10 @@ mod tests {
     fn test_vault_error_standardized_contract() {
         let auth_err = VaultError::auth_failed("Wrong master password or corrupted vault.");
         assert_eq!(auth_err.code(), "AUTH_FAILED");
-        assert_eq!(auth_err.message(), "Wrong master password or corrupted vault.");
+        assert_eq!(
+            auth_err.message(),
+            "Wrong master password or corrupted vault."
+        );
         assert!(auth_err.contains("Wrong master password"));
 
         let corrupted_err = VaultError::corrupted("Corrupted vault blob (too short)");
@@ -263,7 +264,10 @@ mod tests {
         let json_val = serde_json::to_value(&auth_err).expect("Serialization failed");
         assert_eq!(json_val["ok"], false);
         assert_eq!(json_val["code"], "AUTH_FAILED");
-        assert_eq!(json_val["error"], "Wrong master password or corrupted vault.");
+        assert_eq!(
+            json_val["error"],
+            "Wrong master password or corrupted vault."
+        );
 
         let json_arg = serde_json::to_value(&arg_err).expect("Serialization failed");
         assert_eq!(json_arg["ok"], false);
@@ -283,7 +287,7 @@ mod tests {
         assert!(!password.is_empty());
         password.zeroize();
         assert!(password.is_empty());
-        assert_eq!(password.as_bytes().len(), 0);
+        assert_eq!(password.len(), 0);
     }
 
     #[test]
@@ -320,7 +324,11 @@ mod tests {
             let len = 65 + (i * 13) % 448;
             let input: Vec<u8> = (0..len).map(|_| next_byte()).collect();
             let res = std::panic::catch_unwind(|| decrypt(&input, &key));
-            assert!(res.is_ok(), "decrypt() panicked on large fuzz payload {}", i);
+            assert!(
+                res.is_ok(),
+                "decrypt() panicked on large fuzz payload {}",
+                i
+            );
             assert!(res.unwrap().is_err());
         }
 
