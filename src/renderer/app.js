@@ -346,7 +346,7 @@ function getFilteredEntries() {
     const inCat = activeCategory === '__all__' || (e.category || 'Uncategorized') === activeCategory;
     if (!query) return inCat;
     return inCat && (
-      e.platform.toLowerCase().includes(query) ||
+      (e.platform || '').toLowerCase().includes(query) ||
       (e.label || '').toLowerCase().includes(query) ||
       (e.category || '').toLowerCase().includes(query)
     );
@@ -377,8 +377,8 @@ function renderKeys() {
       <div class="key-card-value">${escHtml(maskKey(entry.value))}</div>
       ${entry.category ? `<span class="key-card-category">${escHtml(entry.category)}</span>` : ''}
       <div class="key-card-actions">
-        <button class="btn btn-ghost btn-sm" data-action="copy" data-id="${entry.id}">Copy Key</button>
-        <button class="btn btn-ghost btn-sm" data-action="view" data-id="${entry.id}">View</button>
+        <button class="btn btn-ghost btn-sm" data-action="copy" data-id="${escHtml(entry.id)}">Copy Key</button>
+        <button class="btn btn-ghost btn-sm" data-action="view" data-id="${escHtml(entry.id)}">View</button>
       </div>
     `;
     grid.appendChild(card);
@@ -500,6 +500,7 @@ document.getElementById('btn-save-key').addEventListener('click', async () => {
   if (!value)    { errEl.textContent = 'API key value is required.'; return; }
   errEl.textContent = '';
 
+  const snapshot = vaultData.entries.map(e => ({ ...e }));
   if (editingId) {
     const idx = vaultData.entries.findIndex(e => e.id === editingId);
     if (idx !== -1) vaultData.entries[idx] = { ...vaultData.entries[idx], platform, category, label, value, notes };
@@ -513,11 +514,15 @@ document.getElementById('btn-save-key').addEventListener('click', async () => {
     renderCategories();
     renderKeys();
     showToast(editingId ? 'Key updated.' : 'Key added.', 'success');
+  } else {
+    // Roll back in-memory state so UI never diverges from the on-disk vault
+    vaultData.entries = snapshot;
   }
 });
 
 // ─── Delete ───────────────────────────────────────────────────────────────────
 document.getElementById('btn-confirm-delete').addEventListener('click', async () => {
+  const snapshot = vaultData.entries.map(e => ({ ...e }));
   vaultData.entries = vaultData.entries.filter(e => e.id !== viewingId);
   const ok = await saveVault();
   if (ok) {
@@ -525,6 +530,9 @@ document.getElementById('btn-confirm-delete').addEventListener('click', async ()
     renderCategories();
     renderKeys();
     showToast('Key deleted.', 'success');
+  } else {
+    // Roll back in-memory state so UI never diverges from the on-disk vault
+    vaultData.entries = snapshot;
   }
 });
 

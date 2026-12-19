@@ -38,9 +38,30 @@ fn write_vault_file_to(vault_path: &Path, blob: &[u8]) -> Result<(), VaultError>
     }
 
     let tmp_path = vault_path.with_extension(format!("tmp.{}", rand::random::<u32>()));
-    fs::write(&tmp_path, blob).map_err(|e| VaultError::internal(e.to_string()))?;
-    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-    fs::rename(&tmp_path, vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
+    // Create the temp file with owner-only 0600 permissions from the start so
+    // there is no window where another user could read the encrypted bytes.
+    let write_result = (|| -> Result<(), VaultError> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .map_err(|e| VaultError::internal(e.to_string()))?;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        file.write_all(blob)
+            .map_err(|e| VaultError::internal(e.to_string()))?;
+        file.sync_all()
+            .map_err(|e| VaultError::internal(e.to_string()))?;
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, vault_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(VaultError::internal(e.to_string()));
+    }
     Ok(())
 }
 
@@ -260,9 +281,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    // Serializes tests that mutate process-wide NUTCRACKER_* env vars.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_env() -> MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn test_vault_path_env_overrides() {
+        let _guard = lock_env();
         let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
         let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
 
@@ -366,6 +396,107 @@ mod tests {
         let wrong_key = derive_key("StressOldPassword2026!", read_salt2);
         assert!(decrypt(read_blob2, &wrong_key).is_err());
 
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_tauri_command_lifecycle_and_export_permissions() {
+        let _guard = lock_env();
+        let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
+
+        let temp_dir = std::env::temp_dir()
+            .join(format!("nutcracker_cmd_test_{}", rand::random::<u32>()));
+        let vault_path = temp_dir.join("vault.enc");
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &vault_path);
+
+        // create_vault rejects short passwords
+        let short_err = create_vault("short".to_string()).unwrap_err();
+        assert_eq!(short_err.code(), "INVALID_ARGUMENT");
+
+        // create + unlock
+        create_vault("CommandPass123!".to_string()).expect("create_vault failed");
+        assert!(vault_exists());
+        assert_eq!(
+            unlock_vault("WrongPass123!".to_string()).unwrap_err().code(),
+            "AUTH_FAILED"
+        );
+        let data = unlock_vault("CommandPass123!".to_string()).expect("unlock failed");
+        assert_eq!(data["entries"].as_array().unwrap().len(), 0);
+
+        // save_vault rejects wrong password and leaves the vault intact
+        let new_data = serde_json::json!({
+            "entries": [{"id": "1", "platform": "OpenAI", "value": "sk-test"}]
+        });
+        assert_eq!(
+            save_vault("WrongPass123!".to_string(), new_data.clone())
+                .unwrap_err()
+                .code(),
+            "AUTH_FAILED"
+        );
+        assert_eq!(
+            unlock_vault("CommandPass123!".to_string()).unwrap()["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        save_vault("CommandPass123!".to_string(), new_data.clone()).expect("save failed");
+        let saved = unlock_vault("CommandPass123!".to_string()).unwrap();
+        assert_eq!(saved["entries"][0]["value"], "sk-test");
+
+        // change_password validation and rotation
+        assert_eq!(
+            change_password("WrongPass123!".to_string(), "NewCommandPass456!".to_string())
+                .unwrap_err()
+                .code(),
+            "AUTH_FAILED"
+        );
+        assert_eq!(
+            change_password("CommandPass123!".to_string(), "short".to_string())
+                .unwrap_err()
+                .code(),
+            "INVALID_ARGUMENT"
+        );
+        change_password("CommandPass123!".to_string(), "NewCommandPass456!".to_string())
+            .expect("change_password failed");
+        assert_eq!(
+            unlock_vault("CommandPass123!".to_string()).unwrap_err().code(),
+            "AUTH_FAILED"
+        );
+        assert_eq!(
+            unlock_vault("NewCommandPass456!".to_string()).unwrap()["entries"][0]["id"],
+            "1"
+        );
+
+        // export_vault writes plaintext with 0600 permissions
+        let export_path = temp_dir.join("export.json");
+        let export_arg = Some(export_path.to_string_lossy().to_string());
+        assert_eq!(
+            export_vault("WrongPass123!".to_string(), export_arg.clone())
+                .unwrap_err()
+                .code(),
+            "AUTH_FAILED"
+        );
+        export_vault("NewCommandPass456!".to_string(), export_arg).expect("export failed");
+        let export_mode = fs::metadata(&export_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(export_mode, 0o600);
+        let exported = fs::read_to_string(&export_path).unwrap();
+        assert!(exported.contains("sk-test"));
+
+        // vault file remains 0600
+        let vault_mode = fs::metadata(&vault_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(vault_mode, 0o600);
+
+        // restore env & cleanup
+        match original_file {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
+        match original_dir {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_DIR", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
+        }
         let _ = fs::remove_dir_all(&temp_dir);
     }
 }

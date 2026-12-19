@@ -47,10 +47,10 @@
   - **PBKDF2-HMAC-SHA256** 密钥衍生（高达 **310,000 次哈希迭代**），从根源杜绝离线字典与暴力穷举破解。
   - 采用 POSIX `0600` 专用安全文件权限与**原子替换写入**（Atomic Swap），防止断电或意外退出导致金库损坏。
 - **现代化暗色交互界面**：
-  - 自动预置主流 AI 与云服务分类（OpenAI、Anthropic、AWS、GitHub、Google、Groq、Custom 等）。
-  - 支持按服务商或备注进行实时模糊搜索与动态过滤。
+  - 按分类自动聚合（分类来源于你录入的条目，如 OpenAI、Anthropic、AWS、GitHub、Google、Groq、Custom 等）。
+  - 支持按平台、标签或分类进行实时模糊搜索与动态过滤。
   - 敏感凭据默认脱敏掩码展示，支持一键点击直拷剪贴板。
-  - 支持金库主密码在线修改、明文/脱敏 JSON 导出与安全迁移。
+  - 支持金库主密码在线修改与明文 JSON 导出。
 - **跨平台与双运行时数据互通**：
   - 原生支持 **macOS（Apple Silicon M系列及 Intel 架构）** 和 **Linux（x86_64）**。
   - 具备 Rust 原生内核与 Python 3 备用双运行时，经完备回归测试，两套环境生成的加密金库可 100% 互相解密，绝不产生厂商锁死。
@@ -92,7 +92,7 @@ cargo run --release --manifest-path src-tauri/Cargo.toml
 
 1. **创建金库**：首次打开应用时，设置你的专属 **主密码（Master Password）**（最少 8 位）。
 2. **录入密钥**：点击“添加密钥”，选择分类平台并填入你的 API Key。
-3. **日常调用**：需要使用时，通过搜索框秒级定位，点击复制按钮即可；使用完毕随时点击右上角或快捷键 **锁定金库**。
+3. **日常调用**：需要使用时，通过搜索框秒级定位，点击复制按钮即可；使用完毕随时点击左下角的 **Lock** 按钮锁定金库。
 
 ### 4. 环境变量与配置选项
 
@@ -105,7 +105,7 @@ Nutcracker 原生支持通过环境变量与 CLI 参数灵活定制存储路径�
 | `NUTCRACKER_VAULT_DIR` | `--vault-dir` | `~/.nutcracker` | 存储金库文件的目录路径 |
 | `NUTCRACKER_NO_BROWSER` / `NUTCRACKER_HEADLESS` | `--no-browser`, `--headless` | _未设置_ (自动检测) | 禁止自启弹出浏览器。支持智能自动探测（无 DISPLAY/WAYLAND 的 Linux、CI 环境或非 TTY 管道时自动降级为无头纯 API 模式） |
 
-上述配置在 **Tauri v2 Rust 原生内核**、**Python 本地服务** 及 **Electron 备用环境** 间均保持一致支持。
+上述配置在 **Tauri v2 Rust 原生内核**与 **Python 本地服务** 间均保持一致支持。
 
 ---
 

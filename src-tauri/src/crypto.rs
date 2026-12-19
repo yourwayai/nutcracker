@@ -206,17 +206,38 @@ mod tests {
         assert_eq!(decrypted, utf8_text);
     }
 
+    fn hex_to_bytes(hex: &str) -> Vec<u8> {
+        assert_eq!(hex.len() % 2, 0, "hex string must have even length");
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("invalid hex digit"))
+            .collect()
+    }
+
     #[test]
     fn test_fixed_vector_cross_compat() {
+        // Deterministic vector shared with tests/test_cross_compatibility.py:
+        // password + salt -> PBKDF2-HMAC-SHA256 key, then AES-256-GCM with a fixed nonce.
         let salt = [0x55u8; SALT_BYTES];
         let password = "CrossPlatformPassword2026!";
         let key = derive_key(password, &salt);
+        let expected_key: [u8; 32] = [
+            0xe2, 0x5f, 0x23, 0xe2, 0xd1, 0xcc, 0x82, 0x0e, 0xdb, 0x33, 0x76, 0x59, 0x13, 0x15,
+            0x33, 0x20, 0x17, 0x1e, 0xe0, 0x49, 0xbc, 0x00, 0xb8, 0x02, 0x6f, 0x37, 0x83, 0x59,
+            0x11, 0xb2, 0xc2, 0xf5,
+        ];
+        assert_eq!(&*key, &expected_key, "derived key must match fixed vector");
 
         let plaintext = r#"{"test":"cross_platform_ok"}"#;
-        let blob = encrypt(plaintext, &key).expect("Encryption failed");
-
-        let decrypted = decrypt(&blob, &key).expect("Decryption failed");
+        let blob = hex_to_bytes(
+            "aaaaaaaaaaaaaaaaaaaaaaaa45a4c5441bc0d66ba4429edd66ed3c71523ce3c09d28a96a7816ddb049af8aa68e123c323002a89a177a3a00",
+        );
+        let decrypted = decrypt(&blob, &key).expect("Fixed vector decryption failed");
         assert_eq!(decrypted, plaintext);
+
+        // Round-trip with fresh random nonce still works
+        let fresh = encrypt(plaintext, &key).expect("Encryption failed");
+        assert_eq!(decrypt(&fresh, &key).expect("Decryption failed"), plaintext);
     }
 
     #[test]

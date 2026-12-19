@@ -45,8 +45,8 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
   - **PBKDF2-HMAC-SHA256** key derivation with **310,000 iterations** to defeat brute-force dictionary attacks.
   - POSIX `0600` strict file permissions and atomic write/swap to eliminate vault corruption risks.
 - **Modern Dark UI**:
-  - Auto-categorization (OpenAI, Anthropic, AWS, GitHub, Google, Groq, Custom).
-  - Instant fuzzy search & filtering by platform name or notes.
+  - Automatic category grouping (categories are derived from your entries, e.g. OpenAI, Anthropic, AWS, GitHub, Google, Groq, Custom).
+  - Instant fuzzy search & filtering by platform, label, or category.
   - One-click copy-to-clipboard with masked credential view.
   - Master password migration & full JSON export.
 - **Dual Runtime & Cross-Platform Compatibility**:
@@ -89,7 +89,7 @@ cargo run --release --manifest-path src-tauri/Cargo.toml
 1. On initial launch, set your **Master Password** (minimum 8 characters).
 2. Add your API keys categorized by platform.
 3. Use the search bar for fast retrieval and click **Copy** whenever you need to use an API key in your code.
-4. Click **Lock Vault** or close the window when done.
+4. Click the **Lock** button in the sidebar when done.
 
 ### 4. Configuration & Environment Variables
 
@@ -102,7 +102,7 @@ Nutcracker supports environment variables and CLI arguments for custom vault sto
 | `NUTCRACKER_VAULT_DIR` | `--vault-dir` | `~/.nutcracker` | Directory storing the vault file |
 | `NUTCRACKER_NO_BROWSER` / `NUTCRACKER_HEADLESS` | `--no-browser`, `--headless` | _unset_ (Auto) | Disable auto-opening the browser. Automatically detected in headless environments (Linux without DISPLAY/WAYLAND, CI runners, or non-TTY pipes) |
 
-All configuration variables are consistently supported across the **Tauri v2 Rust native core**, **Python server**, and **Electron fallback**.
+All configuration variables are consistently supported across the **Tauri v2 Rust native core** and the **Python server**.
 
 ---
 

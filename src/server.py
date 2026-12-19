@@ -90,10 +90,28 @@ def _write_vault_bytes(blob: bytes):
     v_dir = get_vault_dir()
     v_file = get_vault_file()
     v_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        v_dir.chmod(0o700)
+    except OSError:
+        pass
     tmp_file = v_dir / f'vault.enc.tmp.{secrets.token_hex(4)}'
-    tmp_file.write_bytes(blob)
-    tmp_file.chmod(0o600)
-    tmp_file.replace(v_file)
+    # Create the temp file with owner-only 0600 permissions from the start so
+    # there is no window where another user could read the encrypted bytes.
+    fd = os.open(str(tmp_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            fd = None
+            f.write(blob)
+        tmp_file.replace(v_file)
+    except Exception:
+        if fd is not None:
+            os.close(fd)
+        try:
+            tmp_file.unlink()
+        except OSError:
+            pass
+        raise
 
 def create_vault(password: str) -> dict:
     if not password:

@@ -173,16 +173,24 @@ class TestCargoToolchainDiscovery(unittest.TestCase):
 
 class TestCrossCompatibility(unittest.TestCase):
     def test_python_can_decrypt_standard_vector(self):
-        # Use exact same parameters as in Rust test: test_fixed_vector_cross_compat
+        # Deterministic vector shared with Rust test_fixed_vector_cross_compat
         salt = bytes([0x55] * SALT_BYTES)
         password = "CrossPlatformPassword2026!"
         key = derive_key(password, salt)
+        self.assertEqual(
+            key.hex(),
+            "e25f23e2d1cc820edb33765913153320171ee049bc00b8026f37835911b2c2f5",
+        )
 
         plaintext = '{"test":"cross_platform_ok"}'
-        blob = encrypt(plaintext, key)
+        blob = bytes.fromhex(
+            "aaaaaaaaaaaaaaaaaaaaaaaa45a4c5441bc0d66ba4429edd66ed3c71523ce3c09d28a96a7816ddb049af8aa68e123c323002a89a177a3a00"
+        )
+        self.assertEqual(decrypt(blob, key), plaintext)
 
-        decrypted = decrypt(blob, key)
-        self.assertEqual(decrypted, plaintext)
+        # Round-trip with a fresh random nonce still works
+        fresh = encrypt(plaintext, key)
+        self.assertEqual(decrypt(fresh, key), plaintext)
 
     def test_rust_suite_execution(self):
         # Run cargo test in src-tauri
