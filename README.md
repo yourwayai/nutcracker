@@ -49,6 +49,11 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
   - Instant fuzzy search & filtering by platform, label, or category.
   - One-click copy-to-clipboard with masked credential view.
   - Master password migration & full JSON export.
+- **Instant Access & Safety Defaults**:
+  - Global hotkey **Ctrl/Cmd+Shift+N** and system tray: show/hide instantly; closing the window hides it to tray instead of quitting.
+  - Configurable idle auto-lock (1 / 5 / 15 / 30 minutes or never); locks immediately when the window is hidden or the page becomes invisible.
+  - Copied keys are wiped from the clipboard after 30 seconds; locking also clears the clipboard immediately.
+  - In-page shortcuts: **Ctrl/Cmd+Shift+K** focuses search, **Ctrl/Cmd+Shift+L** locks the vault (available in both native and browser modes).
 - **Dual Runtime & Cross-Platform Compatibility**:
   - Runs natively on **macOS (Apple Silicon & Intel)** and **Linux (x86_64)**.
   - Backed by an automated test suite verifying 100% data interop across runtimes.
@@ -89,7 +94,7 @@ cargo run --release --manifest-path src-tauri/Cargo.toml
 1. On initial launch, set your **Master Password** (minimum 8 characters).
 2. Add your API keys categorized by platform.
 3. Use the search bar for fast retrieval and click **Copy** whenever you need to use an API key in your code.
-4. Click the **Lock** button in the sidebar when done.
+4. Use the global hotkey **Ctrl/Cmd+Shift+N** or the tray icon to recall Nutcracker instantly; press **Lock** when done.
 
 ### 4. Configuration & Environment Variables
 

@@ -1,6 +1,6 @@
 [package]
 name = "nutcracker"
-version = "0.2.1"
+version = "0.3.0"
 description = "API Key Manager"
 homepage = "https://ntcrkr.app.tc/"
 edition = "2021"
@@ -9,7 +9,8 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 aes-gcm = "0.10"

@@ -6,6 +6,13 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager,
+};
+use tauri_plugin_global_shortcut::ShortcutState;
+
 use nutcracker::crypto::{decrypt, derive_key, encrypt, VaultError, NONCE_BYTES, SALT_BYTES};
 use rand::RngCore;
 use serde_json::Value;
@@ -263,8 +270,102 @@ fn get_vault_path() -> String {
         .unwrap_or_else(|_| "Unknown".to_string())
 }
 
+const GLOBAL_HOTKEY: &str = "CommandOrControl+Shift+N";
+const LOCK_EVENT: &str = "nutcracker://lock";
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        // Tell the renderer to wipe the master password and clipboard before
+        // the window disappears.
+        let _ = window.emit(LOCK_EVENT, ());
+        let _ = window.hide();
+    }
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_visible().unwrap_or(false) {
+            hide_main_window(app);
+        } else {
+            show_main_window(app);
+        }
+    }
+}
+
+fn create_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "Show / Hide", true, None::<&str>)?;
+    let lock_item = MenuItem::with_id(app, "lock", "Lock Vault", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &lock_item, &separator, &quit_item])?;
+    let Some(icon) = app.default_window_icon().cloned() else {
+        return Ok(());
+    };
+
+    let tray = TrayIconBuilder::with_id("main")
+        .icon(icon)
+        .menu(&menu)
+        // Left click toggles the window; right click opens the menu.
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main_window(tray.app_handle());
+            }
+        })
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => toggle_main_window(app),
+            "lock" => {
+                let _ = app.emit(LOCK_EVENT, ());
+                show_main_window(app);
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .build(app)?;
+    // Keep the tray icon alive for the lifetime of the app.
+    app.manage(tray);
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_shortcut(GLOBAL_HOTKEY)
+                .expect("failed to register global shortcut")
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        toggle_main_window(app);
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            create_tray(app.handle())?;
+            if let Some(window) = app.get_webview_window("main") {
+                let close_window = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = close_window.emit(LOCK_EVENT, ());
+                        let _ = close_window.hide();
+                    }
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             vault_exists,
             create_vault,

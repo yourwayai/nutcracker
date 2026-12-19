@@ -30,6 +30,11 @@ function getTauriInvoke() {
   return null;
 }
 
+const IS_TAURI = Boolean(getTauriInvoke());
+const IDLE_LOCK_MS = 5 * 60 * 1000;
+const CLIPBOARD_CLEAR_MS = 30 * 1000;
+const IDLE_STORAGE_KEY = 'nutcracker.idleTimeoutMs';
+
 function errorMessage(e) {
   if (e == null) return 'Unknown error';
   if (typeof e === 'string') return e;
@@ -164,6 +169,45 @@ function showToast(msg, type = '') {
   setTimeout(() => el.classList.remove('show'), 2800);
 }
 
+// ─── Idle lock & clipboard hygiene ───────────────────────────────────────────
+let idleTimer = null;
+let clipboardTimer = null;
+let lastActivityAt = 0;
+
+function getIdleTimeout() {
+  const raw = localStorage.getItem(IDLE_STORAGE_KEY);
+  if (raw === null) return IDLE_LOCK_MS;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : IDLE_LOCK_MS;
+}
+
+function restartIdleTimer() {
+  clearTimeout(idleTimer);
+  idleTimer = null;
+  const timeout = getIdleTimeout();
+  if (timeout > 0 && masterPassword) {
+    idleTimer = setTimeout(() => lockVault(), timeout);
+  }
+}
+
+function clearClipboard() {
+  try {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText('').catch(() => {});
+    }
+  } catch (_) {
+    // Clipboard API unavailable (e.g. insecure context) - nothing to clear.
+  }
+}
+
+function scheduleClipboardClear() {
+  clearTimeout(clipboardTimer);
+  clipboardTimer = setTimeout(() => {
+    clearClipboard();
+    clipboardTimer = null;
+  }, CLIPBOARD_CLEAR_MS);
+}
+
 // ─── Screen switching ─────────────────────────────────────────────────────────
 function showScreen(id) {
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
@@ -281,9 +325,15 @@ function enterApp() {
   renderCategories();
   renderKeys();
   loadVaultPath();
+  restartIdleTimer();
 }
 
 function lockVault() {
+  clearTimeout(idleTimer);
+  idleTimer = null;
+  clearTimeout(clipboardTimer);
+  clipboardTimer = null;
+  clearClipboard();  // never leave a copied API key in the clipboard after locking
   masterPassword = null;
   vaultData = { entries: [] };
   activeCategory = '__all__';
@@ -407,6 +457,7 @@ function copyKey(id) {
   if (!entry) return;
   navigator.clipboard.writeText(entry.value).then(() => {
     showToast('API key copied to clipboard', 'success');
+    scheduleClipboardClear();
   });
 }
 
@@ -540,7 +591,14 @@ document.getElementById('btn-settings').addEventListener('click', () => {
   document.getElementById('new-pw').value = '';
   document.getElementById('new-pw-confirm').value = '';
   document.getElementById('settings-error').textContent = '';
+  document.getElementById('idle-timeout').value = String(getIdleTimeout());
   openModal('modal-settings');
+});
+
+document.getElementById('idle-timeout').addEventListener('change', (e) => {
+  localStorage.setItem(IDLE_STORAGE_KEY, e.target.value);
+  restartIdleTimer();
+  showToast('Auto-lock timeout updated.', 'success');
 });
 
 document.getElementById('btn-change-pw').addEventListener('click', async () => {
@@ -589,4 +647,41 @@ async function loadVaultPath() {
 }
 
 // ─── Boot ─────────────────────────────────────────────────────────────────────
+['pointerdown', 'wheel'].forEach((evt) => {
+  document.addEventListener(evt, () => {
+    const now = Date.now();
+    if (now - lastActivityAt > 5000) {
+      lastActivityAt = now;
+      restartIdleTimer();
+    }
+  }, { passive: true });
+});
+
+document.addEventListener('keydown', (e) => {
+  lastActivityAt = Date.now();
+  restartIdleTimer();
+  const mod = e.metaKey || e.ctrlKey;
+  if (!mod || !e.shiftKey) return;
+  const key = e.key.toLowerCase();
+  if (key === 'k') {
+    e.preventDefault();
+    if (masterPassword) {
+      showScreen('screen-app');
+      document.getElementById('search-input').focus();
+    }
+  } else if (key === 'l') {
+    e.preventDefault();
+    if (masterPassword) lockVault();
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && masterPassword) lockVault();
+});
+
+// Native tray / hotkey / close-to-tray hides the window: wipe secrets first.
+if (IS_TAURI && window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen('nutcracker://lock', () => lockVault()).catch(() => {});
+}
+
 initAuth();

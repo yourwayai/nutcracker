@@ -1,6 +1,6 @@
 {
   "name": "nutcracker",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "API Key Manager - Securely manage your platform API keys",
   "homepage": "https://ntcrkr.app.tc/",
   "main": "src/server.py",
