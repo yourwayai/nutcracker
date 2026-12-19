@@ -11,6 +11,8 @@ use rand::RngCore;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+const MIN_PASSWORD_LEN: usize = 8;
+
 fn get_vault_file_path() -> Result<PathBuf, VaultError> {
     if let Ok(file_path) = std::env::var("NUTCRACKER_VAULT_FILE") {
         let trimmed = file_path.trim();
@@ -57,6 +59,11 @@ fn create_vault(password: String) -> Result<(), VaultError> {
     let password = Zeroizing::new(password);
     if password.is_empty() {
         return Err(VaultError::invalid_argument("Password required"));
+    }
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(VaultError::invalid_argument(
+            "Password must be at least 8 characters.",
+        ));
     }
     let mut salt = [0u8; SALT_BYTES];
     rand::thread_rng().fill_bytes(&mut salt);
@@ -137,6 +144,11 @@ fn change_password(old_password: String, new_password: String) -> Result<(), Vau
     let new_password = Zeroizing::new(new_password);
     if old_password.is_empty() || new_password.is_empty() {
         return Err(VaultError::invalid_argument("Both old and new passwords are required."));
+    }
+    if new_password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(VaultError::invalid_argument(
+            "New password must be at least 8 characters.",
+        ));
     }
     let vault_path = get_vault_file_path()?;
     if !vault_path.exists() {

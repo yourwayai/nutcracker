@@ -374,5 +374,56 @@ class TestServerAPI(unittest.TestCase):
         self.assertEqual(export_path.stat().st_mode & 0o777, 0o600)
 
 
+    def test_11_password_policy_and_request_hardening(self):
+        import http.client
+
+        # Backend enforces minimum password length on create/change
+        res_short_create = self._post("/api/vault/create", {"password": "short"})
+        self.assertFalse(res_short_create.get("ok"))
+        self.assertEqual(res_short_create.get("code"), "INVALID_ARGUMENT")
+
+        res_short_change = self._post("/api/vault/change_password", {
+            "old_password": "NewSecretPassword888!",
+            "new_password": "short",
+        })
+        self.assertFalse(res_short_change.get("ok"))
+        self.assertEqual(res_short_change.get("code"), "INVALID_ARGUMENT")
+
+        # Cross-site Origin is rejected with 403 FORBIDDEN
+        req_bad_origin = urllib.request.Request(
+            f"{self.base_url}/api/vault/exists",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Origin": "http://evil.example"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req_bad_origin, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+        bad_origin_body = json.loads(ctx.exception.read().decode("utf-8"))
+        self.assertEqual(bad_origin_body.get("code"), "FORBIDDEN")
+
+        # Cross-site preflight is rejected as well
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("OPTIONS", "/api/vault/unlock", headers={"Origin": "http://evil.example"})
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 403)
+            self.assertIsNone(resp.getheader("Access-Control-Allow-Origin"))
+
+            # DNS-rebinding Host header is rejected
+            conn.request("POST", "/api/vault/exists", body=b"{}",
+                         headers={"Host": "evil.example", "Content-Type": "application/json"})
+            resp2 = conn.getresponse()
+            resp2.read()
+            self.assertEqual(resp2.status, 403)
+        finally:
+            conn.close()
+
+        # Static file resolver refuses path traversal outside renderer dir
+        from src.server import NutcrackerHandler
+        self.assertIsNone(NutcrackerHandler._resolve_static("../../etc/passwd.css"))
+        self.assertIsNotNone(NutcrackerHandler._resolve_static("style.css"))
+
+
 if __name__ == '__main__':
     unittest.main()

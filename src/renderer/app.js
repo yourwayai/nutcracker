@@ -538,9 +538,9 @@ document.getElementById('btn-settings').addEventListener('click', () => {
 });
 
 document.getElementById('btn-change-pw').addEventListener('click', async () => {
-  const oldPw   = document.getElementById('old-pw').value;
-  const newPw   = document.getElementById('new-pw').value;
-  const confirmPw = document.getElementById('new-pw-confirm').value;
+  const oldPw   = document.getElementById('old-pw').value.trim();
+  const newPw   = document.getElementById('new-pw').value.trim();
+  const confirmPw = document.getElementById('new-pw-confirm').value.trim();
   const errEl   = document.getElementById('settings-error');
 
   if (!oldPw || !newPw) { errEl.textContent = 'All fields are required.'; return; }
@@ -556,15 +556,24 @@ document.getElementById('btn-change-pw').addEventListener('click', async () => {
   showToast('Master password changed successfully.', 'success');
 });
 
-document.getElementById('btn-export').addEventListener('click', async () => {
-  const dest = prompt('Export path (leave blank for ~/nutcracker-export.json):');
-  if (dest === null) return; // cancelled
-  const exportPath = dest.trim() || undefined;
+document.getElementById('btn-export').addEventListener('click', () => {
+  document.getElementById('export-path').value = '';
+  document.getElementById('export-error').textContent = '';
+  openModal('modal-export');
+  document.getElementById('export-path').focus();
+});
+
+document.getElementById('btn-confirm-export').addEventListener('click', async () => {
+  const dest = document.getElementById('export-path').value.trim();
+  const errEl = document.getElementById('export-error');
+  const exportPath = dest || undefined;
+  errEl.textContent = '';
   const res = await vault.export(masterPassword, exportPath);
   if (res.ok) {
+    closeModal('modal-export');
     showToast('Exported successfully to ' + (exportPath || '~/nutcracker-export.json'), 'success');
-  } else if (res.error !== 'Cancelled') {
-    showToast('Export failed: ' + res.error, 'error');
+  } else {
+    errEl.textContent = res.error || 'Export failed.';
   }
 });
 

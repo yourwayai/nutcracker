@@ -47,6 +47,8 @@ VAULT_FILE = get_vault_file()
 SALT_BYTES = 32
 PBKDF2_ITERS = 310_000
 PORT = get_configured_port()
+MIN_PASSWORD_LEN = 8
+MAX_BODY_BYTES = 10 * 1024 * 1024
 
 # ── Crypto ─────────────────────────────────────────────────────────────────────
 def derive_key(password: str, salt: bytes) -> bytes:
@@ -75,6 +77,7 @@ class ErrorCode:
     INVALID_ARGUMENT = "INVALID_ARGUMENT"
     INTERNAL_ERROR = "INTERNAL_ERROR"
     UNKNOWN_ENDPOINT = "UNKNOWN_ENDPOINT"
+    FORBIDDEN = "FORBIDDEN"
 
 def error_response(code: str, error: str) -> dict:
     return {'ok': False, 'code': code, 'error': error}
@@ -95,6 +98,8 @@ def _write_vault_bytes(blob: bytes):
 def create_vault(password: str) -> dict:
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
+    if len(password) < MIN_PASSWORD_LEN:
+        return error_response(ErrorCode.INVALID_ARGUMENT, 'Password must be at least 8 characters.')
     try:
         salt = secrets.token_bytes(SALT_BYTES)
         key  = derive_key(password, salt)
@@ -167,6 +172,8 @@ def save_vault(password: str, data: dict) -> dict:
 def change_password(old_pw: str, new_pw: str) -> dict:
     if not old_pw or not new_pw:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Both old and new passwords are required.')
+    if len(new_pw) < MIN_PASSWORD_LEN:
+        return error_response(ErrorCode.INVALID_ARGUMENT, 'New password must be at least 8 characters.')
     if not vault_exists():
         return error_response(ErrorCode.VAULT_NOT_FOUND, 'Vault file not found.')
     try:
@@ -237,13 +244,60 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass  # silence access log
 
+    def _port(self) -> int:
+        if hasattr(self, 'server') and hasattr(self.server, 'server_address'):
+            return self.server.server_address[1]
+        return get_configured_port()
+
+    def _allowed_origins(self):
+        port = self._port()
+        return {
+            f'http://localhost:{port}',
+            f'http://127.0.0.1:{port}',
+            f'http://[::1]:{port}',
+        }
+
+    def _allowed_hosts(self):
+        port = self._port()
+        return {
+            f'localhost:{port}',
+            f'127.0.0.1:{port}',
+            f'[::1]:{port}',
+        }
+
+    def _request_allowed(self) -> bool:
+        """Reject cross-site browser requests and DNS-rebinding Host headers."""
+        host = (self.headers.get('Host') or '').strip().lower()
+        if host and host not in self._allowed_hosts():
+            return False
+        origin = (self.headers.get('Origin') or '').strip().lower()
+        if origin and origin not in self._allowed_origins():
+            return False
+        return True
+
+    def _reject_forbidden(self):
+        self.send_json(error_response(ErrorCode.FORBIDDEN, 'Forbidden origin or host'), 403)
+
+    @staticmethod
+    def _resolve_static(rel_path: str):
+        try:
+            base = STATIC_DIR.resolve()
+            candidate = (base / rel_path).resolve()
+            if not candidate.is_relative_to(base):
+                return None
+            return candidate
+        except Exception:
+            return None
+
     def send_json(self, data, code=200):
         body = json.dumps(data).encode('utf-8')
-        port = self.server.server_address[1] if hasattr(self, 'server') and hasattr(self.server, 'server_address') else get_configured_port()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Access-Control-Allow-Origin', f'http://localhost:{port}')
+        origin = (self.headers.get('Origin') or '').strip().lower()
+        if origin in self._allowed_origins():
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
         self.end_headers()
         self.wfile.write(body)
 
@@ -266,24 +320,35 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def do_OPTIONS(self):
+        if not self._request_allowed():
+            self._reject_forbidden()
+            return
+        origin = (self.headers.get('Origin') or '').strip().lower()
         self.send_response(204)
-        self.send_header('Access-Control-Allow-Origin', '*')
+        if origin in self._allowed_origins():
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
         self.end_headers()
 
     def do_GET(self):
+        if not self._request_allowed():
+            self._reject_forbidden()
+            return
         parsed = urllib.parse.urlparse(self.path)
         path   = parsed.path.lstrip('/')
 
         if path == '' or path == 'index.html':
             self.send_static(STATIC_DIR / 'index.html')
-        elif path.endswith('.css'):
-            self.send_static(STATIC_DIR / path)
-        elif path.endswith('.js'):
-            self.send_static(STATIC_DIR / path)
+        elif path.endswith('.css') or path.endswith('.js'):
+            target = self._resolve_static(path)
+            if target is None:
+                self.send_error(404)
+            else:
+                self.send_static(target)
         elif path == 'api/status':
-            actual_port = self.server.server_address[1] if hasattr(self, 'server') and hasattr(self.server, 'server_address') else get_configured_port()
+            actual_port = self._port()
             self.send_json({
                 'vault_exists': vault_exists(),
                 'vault_path': str(get_vault_file()),
@@ -294,8 +359,22 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        length = int(self.headers.get('Content-Length', 0))
-        body   = self.rfile.read(length)
+        if not self._request_allowed():
+            self._reject_forbidden()
+            return
+        raw_length = self.headers.get('Content-Length', '0')
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            self.send_json(error_response(ErrorCode.INVALID_ARGUMENT, 'Invalid Content-Length'), 400)
+            return
+        if length < 0:
+            self.send_json(error_response(ErrorCode.INVALID_ARGUMENT, 'Invalid Content-Length'), 400)
+            return
+        if length > MAX_BODY_BYTES:
+            self.send_json(error_response(ErrorCode.INVALID_ARGUMENT, 'Request body too large'), 413)
+            return
+        body = self.rfile.read(length)
         try:
             req = json.loads(body) if body else {}
         except Exception:

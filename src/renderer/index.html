@@ -252,6 +252,28 @@
     </div>
   </div>
 
+  <!-- Export Modal -->
+  <div class="modal-overlay" id="modal-export" style="display:none">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>Export Vault</h3>
+        <button class="close-btn" data-modal="modal-export">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="settings-desc">Export all your API keys as a plain JSON file. Keep this file secure!</p>
+        <div class="form-group">
+          <label for="export-path">Export path</label>
+          <input type="text" id="export-path" class="mono" placeholder="~/nutcracker-export.json" />
+        </div>
+        <div class="modal-error" id="export-error"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-modal="modal-export">Cancel</button>
+        <button class="btn btn-primary" id="btn-confirm-export">Export</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Delete Confirm -->
   <div class="modal-overlay" id="modal-confirm" style="display:none">
     <div class="modal modal-sm">
