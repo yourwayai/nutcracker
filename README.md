@@ -45,13 +45,14 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
   - **PBKDF2-HMAC-SHA256** key derivation with **310,000 iterations** to defeat brute-force dictionary attacks.
   - POSIX `0600` strict file permissions and atomic write/swap to eliminate vault corruption risks.
 - **Modern Dark UI**:
-  - Automatic category grouping (categories are derived from your entries, e.g. OpenAI, Anthropic, AWS, GitHub, Google, Groq, Custom).
-  - Instant fuzzy search & filtering by platform, label, or category.
-  - One-click copy-to-clipboard with masked credential view.
+  - Preset platform categories with icons and brand colors (OpenAI, Anthropic, AWS, GitHub, Stripe, Google, Groq, and more) plus custom categories; new entries are auto-categorized.
+  - Instant fuzzy search across platform, label, category, and notes; favorites pinned to the top and a Recently Used view sorted by last use.
+  - One-click copy-to-clipboard with masked credential view; batch selection to delete or move entries between categories.
   - Master password migration & full JSON export.
 - **Instant Access & Safety Defaults**:
   - Global hotkey **Ctrl/Cmd+Shift+N** and system tray: show/hide instantly; closing the window hides it to tray instead of quitting.
   - Configurable idle auto-lock (1 / 5 / 15 / 30 minutes or never); locks immediately when the window is hidden or the page becomes invisible.
+  - Locks automatically when the OS screen locks (macOS) or the machine wakes from sleep/suspend (all platforms).
   - Copied keys are wiped from the clipboard after 30 seconds; locking also clears the clipboard immediately.
   - In-page shortcuts: **Ctrl/Cmd+Shift+K** focuses search, **Ctrl/Cmd+Shift+L** locks the vault (available in both native and browser modes).
 - **Dual Runtime & Cross-Platform Compatibility**:

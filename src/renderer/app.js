@@ -137,9 +137,49 @@ const vault = {
 // ─── State ────────────────────────────────────────────────────────────────────
 let masterPassword = null;
 let vaultData = { entries: [] };
-let activeCategory = '__all__';
+let activeView = '__all__';
 let editingId = null;
 let viewingId = null;
+let selectionMode = false;
+const selectedIds = new Set();
+let deleteTarget = null; // { mode: 'single', id } | { mode: 'bulk', ids }
+let autoCategoryValue = null;
+
+// ─── Platform presets (category + icon badge + brand color) ──────────────────
+const PLATFORM_PRESETS = [
+  { name: 'Azure', match: ['azure'], category: 'Cloud', color: '#38bdf8', glyph: '◈' },
+  { name: 'OpenAI', match: ['openai', 'chatgpt', 'gpt-'], category: 'AI', color: '#10a37f', glyph: '◎' },
+  { name: 'Anthropic', match: ['anthropic', 'claude'], category: 'AI', color: '#d97757', glyph: '✦' },
+  { name: 'Google', match: ['google', 'gemini', 'vertex'], category: 'AI', color: '#4285f4', glyph: 'G' },
+  { name: 'Groq', match: ['groq'], category: 'AI', color: '#f55036', glyph: '⚡' },
+  { name: 'Mistral', match: ['mistral'], category: 'AI', color: '#fa520f', glyph: 'M' },
+  { name: 'Cohere', match: ['cohere'], category: 'AI', color: '#22d3ee', glyph: 'C' },
+  { name: 'OpenRouter', match: ['openrouter'], category: 'AI', color: '#8b85ff', glyph: '⇄' },
+  { name: 'Hugging Face', match: ['huggingface', 'hugging face', 'hf'], category: 'AI', color: '#fbbf24', glyph: 'H' },
+  { name: 'DeepSeek', match: ['deepseek'], category: 'AI', color: '#4d6bfe', glyph: 'D' },
+  { name: 'xAI', match: ['xai', 'grok'], category: 'AI', color: '#e5e7eb', glyph: 'X' },
+  { name: 'Perplexity', match: ['perplexity'], category: 'AI', color: '#20b8cd', glyph: 'P' },
+  { name: 'AWS', match: ['aws', 'amazon'], category: 'Cloud', color: '#ff9900', glyph: '☁' },
+  { name: 'Cloudflare', match: ['cloudflare'], category: 'Cloud', color: '#f38020', glyph: '☁' },
+  { name: 'DigitalOcean', match: ['digitalocean', 'digital ocean'], category: 'Cloud', color: '#38bdf8', glyph: 'DO' },
+  { name: 'GitHub', match: ['github'], category: 'Dev', color: '#e5e7eb', glyph: 'GH' },
+  { name: 'GitLab', match: ['gitlab'], category: 'Dev', color: '#fc6d26', glyph: 'GL' },
+  { name: 'Vercel', match: ['vercel'], category: 'Dev', color: '#e5e7eb', glyph: '▲' },
+  { name: 'Netlify', match: ['netlify'], category: 'Dev', color: '#2dd4bf', glyph: '◆' },
+  { name: 'Stripe', match: ['stripe'], category: 'Payment', color: '#818cf8', glyph: 'S' },
+  { name: 'PayPal', match: ['paypal'], category: 'Payment', color: '#38bdf8', glyph: 'P' },
+  { name: 'Slack', match: ['slack'], category: 'Productivity', color: '#f472b6', glyph: '#' },
+  { name: 'Notion', match: ['notion'], category: 'Productivity', color: '#e5e7eb', glyph: 'N' },
+  { name: 'Linear', match: ['linear'], category: 'Productivity', color: '#818cf8', glyph: 'L' },
+  { name: 'Supabase', match: ['supabase'], category: 'Database', color: '#3ecf8e', glyph: '⚡' },
+  { name: 'Firebase', match: ['firebase'], category: 'Database', color: '#fbbf24', glyph: 'F' },
+  { name: 'MongoDB', match: ['mongodb', 'mongo'], category: 'Database', color: '#4ade80', glyph: 'M' },
+  { name: 'Twilio', match: ['twilio'], category: 'Communication', color: '#f87171', glyph: 'T' },
+  { name: 'SendGrid', match: ['sendgrid'], category: 'Communication', color: '#60a5fa', glyph: 'SG' },
+  { name: 'Resend', match: ['resend'], category: 'Communication', color: '#e5e7eb', glyph: 'R' },
+];
+
+const FALLBACK_COLORS = ['#6C63FF', '#10a37f', '#d97757', '#4285f4', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#22c55e'];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function uuid() {
@@ -152,8 +192,39 @@ function maskKey(val) {
   return val.slice(0, 4) + '•'.repeat(Math.min(val.length - 8, 20)) + val.slice(-4);
 }
 
-function platformInitial(name) {
-  return (name || '?').trim()[0].toUpperCase();
+function getPlatformPreset(platform) {
+  const name = (platform || '').trim().toLowerCase();
+  if (!name) return { name: '', category: '', color: '#6C63FF', glyph: '?' };
+  const hit = PLATFORM_PRESETS.find(p => p.match.some(m => name === m || name.includes(m)));
+  if (hit) return hit;
+  let hash = 0;
+  for (const ch of name) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return {
+    name: platform.trim(),
+    category: '',
+    color: FALLBACK_COLORS[hash % FALLBACK_COLORS.length],
+    glyph: name[0].toUpperCase(),
+  };
+}
+
+function platformBadgeHtml(platform) {
+  const preset = getPlatformPreset(platform);
+  const sizeClass = preset.glyph.length > 1 ? ' platform-icon-text' : '';
+  return `<div class="platform-icon${sizeClass}" style="background:${preset.color}22;color:${preset.color}">${escHtml(preset.glyph)}</div>`;
+}
+
+function relativeTime(iso) {
+  if (!iso) return '—';
+  const diff = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(diff) || diff < 0) return formatDate(iso);
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString();
 }
 
 function formatDate(iso) {
@@ -334,9 +405,13 @@ function lockVault() {
   clearTimeout(clipboardTimer);
   clipboardTimer = null;
   clearClipboard();  // never leave a copied API key in the clipboard after locking
+  document.querySelectorAll('.modal-overlay').forEach(el => { el.style.display = 'none'; });
   masterPassword = null;
   vaultData = { entries: [] };
-  activeCategory = '__all__';
+  activeView = '__all__';
+  selectionMode = false;
+  selectedIds.clear();
+  deleteTarget = null;
   showScreen('screen-auth');
   initAuth();
 }
@@ -349,7 +424,7 @@ async function saveVault() {
   return true;
 }
 
-// ─── Categories ───────────────────────────────────────────────────────────────
+// ─── Categories & library views ───────────────────────────────────────────────
 function getCategories() {
   const cats = new Map();
   vaultData.entries.forEach(e => {
@@ -359,28 +434,53 @@ function getCategories() {
   return cats;
 }
 
+function viewTitle(view) {
+  if (view === '__all__') return 'All Keys';
+  if (view === '__fav__') return 'Favorites';
+  if (view === '__recent__') return 'Recently Used';
+  return view;
+}
+
+function setActiveView(view) {
+  activeView = view;
+  selectedIds.clear();
+  renderCategories();
+  renderKeys();
+}
+
 function renderCategories() {
+  const viewList = document.getElementById('view-list');
+  viewList.innerHTML = '';
+
+  const views = [
+    { id: '__all__', label: 'All Keys', count: vaultData.entries.length },
+    { id: '__fav__', label: '★ Favorites', count: vaultData.entries.filter(e => e.favorite).length },
+    { id: '__recent__', label: 'Recently Used', count: vaultData.entries.filter(e => e.lastUsedAt).length },
+  ];
+  views.forEach(v => {
+    const li = document.createElement('li');
+    li.className = activeView === v.id ? 'active' : '';
+    li.innerHTML = `<span>${escHtml(v.label)}</span><span class="cat-count">${v.count}</span>`;
+    li.addEventListener('click', () => setActiveView(v.id));
+    viewList.appendChild(li);
+  });
+
   const list = document.getElementById('category-list');
   list.innerHTML = '';
-
-  const all = document.createElement('li');
-  all.className = activeCategory === '__all__' ? 'active' : '';
-  all.innerHTML = `<span>All Keys</span><span class="cat-count">${vaultData.entries.length}</span>`;
-  all.addEventListener('click', () => { activeCategory = '__all__'; renderCategories(); renderKeys(); });
-  list.appendChild(all);
-
   const cats = getCategories();
   cats.forEach((count, name) => {
     const li = document.createElement('li');
-    li.className = activeCategory === name ? 'active' : '';
+    li.className = activeView === name ? 'active' : '';
     li.innerHTML = `<span>${escHtml(name)}</span><span class="cat-count">${count}</span>`;
-    li.addEventListener('click', () => { activeCategory = name; renderCategories(); renderKeys(); });
+    li.addEventListener('click', () => setActiveView(name));
     list.appendChild(li);
   });
 
   const dl = document.getElementById('category-suggestions');
   dl.innerHTML = '';
-  cats.forEach((_, name) => {
+  const names = new Set(PLATFORM_PRESETS.map(p => p.category).filter(Boolean));
+  cats.forEach((_, name) => names.add(name));
+  Array.from(names).sort((a, b) => a.localeCompare(b)).forEach(name => {
     const opt = document.createElement('option');
     opt.value = name;
     dl.appendChild(opt);
@@ -390,15 +490,35 @@ function renderCategories() {
 // ─── Key rendering ─────────────────────────────────────────────────────────────
 function getFilteredEntries() {
   const query = document.getElementById('search-input').value.toLowerCase().trim();
-  return vaultData.entries.filter(e => {
-    const inCat = activeCategory === '__all__' || (e.category || 'Uncategorized') === activeCategory;
-    if (!query) return inCat;
-    return inCat && (
-      (e.platform || '').toLowerCase().includes(query) ||
-      (e.label || '').toLowerCase().includes(query) ||
-      (e.category || '').toLowerCase().includes(query)
-    );
+  const entries = vaultData.entries.filter(e => {
+    let inView = false;
+    if (activeView === '__all__') inView = true;
+    else if (activeView === '__fav__') inView = Boolean(e.favorite);
+    else if (activeView === '__recent__') inView = Boolean(e.lastUsedAt);
+    else inView = (e.category || 'Uncategorized') === activeView;
+    if (!inView) return false;
+    if (!query) return true;
+    return [e.platform, e.label, e.category, e.notes]
+      .some(v => (v || '').toLowerCase().includes(query));
   });
+
+  if (activeView === '__recent__') {
+    return entries.sort((a, b) => new Date(b.lastUsedAt) - new Date(a.lastUsedAt));
+  }
+  // Favorites are pinned to the top of every other view.
+  return entries.sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)));
+}
+
+function updateBulkBar(entries) {
+  const bar = document.getElementById('bulk-bar');
+  document.getElementById('btn-select-mode').textContent = selectionMode ? 'Cancel' : 'Select';
+  bar.style.display = selectionMode ? 'flex' : 'none';
+  if (!selectionMode) return;
+  document.getElementById('bulk-count').textContent = `${selectedIds.size} selected`;
+  const allVisibleSelected = entries.length > 0 && entries.every(e => selectedIds.has(e.id));
+  document.getElementById('btn-select-all').textContent = allVisibleSelected ? 'Clear all' : 'Select all';
+  document.getElementById('btn-bulk-move').disabled = selectedIds.size === 0;
+  document.getElementById('btn-bulk-delete').disabled = selectedIds.size === 0;
 }
 
 function renderKeys() {
@@ -406,28 +526,41 @@ function renderKeys() {
   const emptyState = document.getElementById('empty-state');
   const entries = getFilteredEntries();
 
-  document.getElementById('view-title').textContent = activeCategory === '__all__' ? 'All Keys' : activeCategory;
+  document.getElementById('view-title').textContent = viewTitle(activeView);
   document.getElementById('key-count').textContent = `${entries.length} key${entries.length !== 1 ? 's' : ''}`;
+
+  updateBulkBar(entries);
 
   grid.innerHTML = '';
   if (entries.length === 0) { emptyState.style.display = 'flex'; return; }
   emptyState.style.display = 'none';
 
   entries.forEach(entry => {
+    const selected = selectedIds.has(entry.id);
     const card = document.createElement('div');
-    card.className = 'key-card';
+    card.className = 'key-card'
+      + (entry.favorite ? ' is-favorite' : '')
+      + (selectionMode ? ' selectable' : '')
+      + (selected ? ' selected' : '');
     card.innerHTML = `
-      <div class="key-card-platform">
-        <div class="platform-icon">${escHtml(platformInitial(entry.platform))}</div>
-        <span>${escHtml(entry.platform)}</span>
+      <div class="key-card-top">
+        ${selectionMode ? `<input type="checkbox" class="card-select" data-action="select" data-id="${escHtml(entry.id)}" ${selected ? 'checked' : ''} aria-label="Select key" />` : ''}
+        <div class="key-card-platform">
+          ${platformBadgeHtml(entry.platform)}
+          <span>${escHtml(entry.platform)}</span>
+        </div>
+        ${selectionMode ? '' : `<button class="star-btn${entry.favorite ? ' active' : ''}" data-action="favorite" data-id="${escHtml(entry.id)}" title="${entry.favorite ? 'Remove from favorites' : 'Add to favorites'}">${entry.favorite ? '★' : '☆'}</button>`}
       </div>
       <div class="key-card-label">${escHtml(entry.label || '—')}</div>
       <div class="key-card-value">${escHtml(maskKey(entry.value))}</div>
-      ${entry.category ? `<span class="key-card-category">${escHtml(entry.category)}</span>` : ''}
-      <div class="key-card-actions">
+      <div class="key-card-meta">
+        ${entry.category ? `<span class="key-card-category">${escHtml(entry.category)}</span>` : ''}
+        ${entry.lastUsedAt ? `<span class="key-card-used">Used ${escHtml(relativeTime(entry.lastUsedAt))}</span>` : ''}
+      </div>
+      ${selectionMode ? '' : `<div class="key-card-actions">
         <button class="btn btn-ghost btn-sm" data-action="copy" data-id="${escHtml(entry.id)}">Copy Key</button>
         <button class="btn btn-ghost btn-sm" data-action="view" data-id="${escHtml(entry.id)}">View</button>
-      </div>
+      </div>`}
     `;
     grid.appendChild(card);
   });
@@ -438,14 +571,42 @@ function renderKeys() {
   grid.querySelectorAll('[data-action="view"]').forEach(btn => {
     btn.addEventListener('click', e => { e.stopPropagation(); viewKey(btn.dataset.id); });
   });
+  grid.querySelectorAll('[data-action="favorite"]').forEach(btn => {
+    btn.addEventListener('click', e => { e.stopPropagation(); toggleFavorite(btn.dataset.id); });
+  });
+  grid.querySelectorAll('[data-action="select"]').forEach(cb => {
+    cb.addEventListener('click', e => e.stopPropagation());
+    cb.addEventListener('change', () => toggleSelect(cb.dataset.id));
+  });
   grid.querySelectorAll('.key-card').forEach(card => {
     card.addEventListener('click', (e) => {
-      if (!e.target.closest('[data-action]')) {
-        const btn = card.querySelector('[data-action="view"]');
-        if (btn) viewKey(btn.dataset.id);
-      }
+      if (e.target.closest('[data-action]')) return;
+      const holder = card.querySelector('[data-id]');
+      const id = holder ? holder.dataset.id : null;
+      if (!id) return;
+      if (selectionMode) toggleSelect(id);
+      else viewKey(id);
     });
   });
+}
+
+function toggleSelect(id) {
+  if (!id) return;
+  if (selectedIds.has(id)) selectedIds.delete(id);
+  else selectedIds.add(id);
+  renderKeys();
+}
+
+async function toggleFavorite(id) {
+  const entry = vaultData.entries.find(e => e.id === id);
+  if (!entry) return;
+  const snapshot = vaultData.entries.map(e => ({ ...e }));
+  entry.favorite = !entry.favorite;
+  const ok = await saveVault();
+  if (!ok) vaultData.entries = snapshot;
+  renderCategories();
+  renderKeys();
+  if (ok) showToast(entry.favorite ? 'Added to favorites.' : 'Removed from favorites.', 'success');
 }
 
 function escHtml(str) {
@@ -455,9 +616,18 @@ function escHtml(str) {
 function copyKey(id) {
   const entry = vaultData.entries.find(e => e.id === id);
   if (!entry) return;
-  navigator.clipboard.writeText(entry.value).then(() => {
+  navigator.clipboard.writeText(entry.value).then(async () => {
     showToast('API key copied to clipboard', 'success');
     scheduleClipboardClear();
+    const prevUsed = entry.lastUsedAt;
+    entry.lastUsedAt = new Date().toISOString();
+    const ok = await saveVault();
+    if (!ok) entry.lastUsedAt = prevUsed;
+    if (viewingId === id) {
+      document.getElementById('view-lastused-val').textContent = formatDate(entry.lastUsedAt);
+    }
+    renderCategories();
+    renderKeys();
   });
 }
 
@@ -481,8 +651,19 @@ function viewKey(id) {
   document.getElementById('view-toggle-key').textContent = 'Show';
   document.getElementById('view-notes-val').textContent = entry.notes || '—';
   document.getElementById('view-date-val').textContent = formatDate(entry.createdAt);
+  document.getElementById('view-lastused-val').textContent = entry.lastUsedAt ? formatDate(entry.lastUsedAt) : 'Never';
+  document.getElementById('btn-view-favorite').textContent = entry.favorite ? '★ Unfavorite' : '☆ Favorite';
   openModal('modal-view');
 }
+
+document.getElementById('btn-view-favorite').addEventListener('click', async () => {
+  if (!viewingId) return;
+  await toggleFavorite(viewingId);
+  const entry = vaultData.entries.find(e => e.id === viewingId);
+  if (entry) {
+    document.getElementById('btn-view-favorite').textContent = entry.favorite ? '★ Unfavorite' : '☆ Favorite';
+  }
+});
 
 document.getElementById('view-toggle-key').addEventListener('click', () => {
   const entry = vaultData.entries.find(e => e.id === viewingId);
@@ -504,17 +685,40 @@ document.getElementById('btn-edit-key').addEventListener('click', () => {
 document.getElementById('btn-delete-key').addEventListener('click', () => {
   const entry = vaultData.entries.find(e => e.id === viewingId);
   if (!entry) return;
-  document.getElementById('confirm-key-name').textContent = entry.platform + (entry.label ? ` (${entry.label})` : '');
+  deleteTarget = { mode: 'single', id: viewingId };
+  const name = entry.platform + (entry.label ? ` (${entry.label})` : '');
+  document.getElementById('confirm-title').textContent = 'Delete Key?';
+  const msg = document.getElementById('confirm-message');
+  msg.textContent = 'This will permanently delete ';
+  const strong = document.createElement('strong');
+  strong.textContent = name;
+  msg.appendChild(strong);
+  msg.appendChild(document.createTextNode('. This action cannot be undone.'));
   closeModal('modal-view');
   openModal('modal-confirm');
 });
 
 // ─── Add / Edit ────────────────────────────────────────────────────────────────
+function syncPresetCategory() {
+  const platform = document.getElementById('key-platform').value.trim();
+  const preset = getPlatformPreset(platform);
+  const catEl = document.getElementById('key-category');
+  const current = catEl.value.trim();
+  if (preset.category && (!current || current === autoCategoryValue)) {
+    catEl.value = preset.category;
+    autoCategoryValue = preset.category;
+  }
+}
+
+document.getElementById('key-platform').addEventListener('input', syncPresetCategory);
+
 document.getElementById('btn-add').addEventListener('click', () => {
   editingId = null;
+  autoCategoryValue = null;
   document.getElementById('modal-key-title').textContent = 'Add API Key';
   document.getElementById('key-platform').value = '';
-  document.getElementById('key-category').value = activeCategory !== '__all__' ? activeCategory : '';
+  const isSpecialView = activeView.startsWith('__');
+  document.getElementById('key-category').value = isSpecialView ? '' : activeView;
   document.getElementById('key-label').value = '';
   document.getElementById('key-value').value = '';
   document.getElementById('key-notes').value = '';
@@ -527,6 +731,7 @@ function editKey(id) {
   const entry = vaultData.entries.find(e => e.id === id);
   if (!entry) return;
   editingId = id;
+  autoCategoryValue = null;
   document.getElementById('modal-key-title').textContent = 'Edit API Key';
   document.getElementById('key-platform').value = entry.platform;
   document.getElementById('key-category').value = entry.category || '';
@@ -539,7 +744,7 @@ function editKey(id) {
 
 document.getElementById('btn-save-key').addEventListener('click', async () => {
   const platform = document.getElementById('key-platform').value.trim();
-  const category = document.getElementById('key-category').value.trim();
+  let category   = document.getElementById('key-category').value.trim();
   const label    = document.getElementById('key-label').value.trim();
   const value    = document.getElementById('key-value').value.trim();
   const notes    = document.getElementById('key-notes').value.trim();
@@ -547,6 +752,7 @@ document.getElementById('btn-save-key').addEventListener('click', async () => {
 
   if (!platform) { errEl.textContent = 'Platform name is required.'; return; }
   if (!value)    { errEl.textContent = 'API key value is required.'; return; }
+  if (!category) category = getPlatformPreset(platform).category || '';
   errEl.textContent = '';
 
   const snapshot = vaultData.entries.map(e => ({ ...e }));
@@ -554,7 +760,10 @@ document.getElementById('btn-save-key').addEventListener('click', async () => {
     const idx = vaultData.entries.findIndex(e => e.id === editingId);
     if (idx !== -1) vaultData.entries[idx] = { ...vaultData.entries[idx], platform, category, label, value, notes };
   } else {
-    vaultData.entries.push({ id: uuid(), platform, category, label, value, notes, createdAt: new Date().toISOString() });
+    vaultData.entries.push({
+      id: uuid(), platform, category, label, value, notes,
+      favorite: false, lastUsedAt: null, createdAt: new Date().toISOString(),
+    });
   }
 
   const ok = await saveVault();
@@ -569,19 +778,85 @@ document.getElementById('btn-save-key').addEventListener('click', async () => {
   }
 });
 
-// ─── Delete ───────────────────────────────────────────────────────────────────
+// ─── Delete & bulk operations ──────────────────────────────────────────────────
 document.getElementById('btn-confirm-delete').addEventListener('click', async () => {
+  if (!deleteTarget) return;
+  const ids = new Set(deleteTarget.mode === 'bulk' ? deleteTarget.ids : [deleteTarget.id]);
   const snapshot = vaultData.entries.map(e => ({ ...e }));
-  vaultData.entries = vaultData.entries.filter(e => e.id !== viewingId);
+  vaultData.entries = vaultData.entries.filter(e => !ids.has(e.id));
   const ok = await saveVault();
   if (ok) {
     closeModal('modal-confirm');
+    deleteTarget = null;
+    if (selectionMode) {
+      selectionMode = false;
+      selectedIds.clear();
+    }
     renderCategories();
     renderKeys();
-    showToast('Key deleted.', 'success');
+    showToast(ids.size > 1 ? `${ids.size} keys deleted.` : 'Key deleted.', 'success');
   } else {
     // Roll back in-memory state so UI never diverges from the on-disk vault
     vaultData.entries = snapshot;
+  }
+});
+
+document.getElementById('btn-select-mode').addEventListener('click', () => {
+  selectionMode = !selectionMode;
+  selectedIds.clear();
+  renderKeys();
+});
+
+document.getElementById('btn-bulk-cancel').addEventListener('click', () => {
+  selectionMode = false;
+  selectedIds.clear();
+  renderKeys();
+});
+
+document.getElementById('btn-select-all').addEventListener('click', () => {
+  const entries = getFilteredEntries();
+  const allSelected = entries.length > 0 && entries.every(e => selectedIds.has(e.id));
+  if (allSelected) entries.forEach(e => selectedIds.delete(e.id));
+  else entries.forEach(e => selectedIds.add(e.id));
+  renderKeys();
+});
+
+document.getElementById('btn-bulk-delete').addEventListener('click', () => {
+  const ids = Array.from(selectedIds);
+  if (!ids.length) return;
+  deleteTarget = { mode: 'bulk', ids };
+  document.getElementById('confirm-title').textContent = `Delete ${ids.length} Key${ids.length !== 1 ? 's' : ''}?`;
+  document.getElementById('confirm-message').textContent =
+    `This will permanently delete ${ids.length} selected key${ids.length !== 1 ? 's' : ''}. This action cannot be undone.`;
+  openModal('modal-confirm');
+});
+
+document.getElementById('btn-bulk-move').addEventListener('click', () => {
+  if (!selectedIds.size) return;
+  document.getElementById('bulk-move-desc').textContent =
+    `Move ${selectedIds.size} selected key${selectedIds.size !== 1 ? 's' : ''} to a category. Leave blank for Uncategorized.`;
+  document.getElementById('bulk-move-category').value = '';
+  openModal('modal-bulk-move');
+  document.getElementById('bulk-move-category').focus();
+});
+
+document.getElementById('btn-confirm-bulk-move').addEventListener('click', async () => {
+  const category = document.getElementById('bulk-move-category').value.trim();
+  const ids = new Set(selectedIds);
+  if (!ids.size) return;
+  const snapshot = vaultData.entries.map(e => ({ ...e }));
+  vaultData.entries.forEach(e => { if (ids.has(e.id)) e.category = category; });
+  const ok = await saveVault();
+  if (ok) {
+    closeModal('modal-bulk-move');
+    selectionMode = false;
+    selectedIds.clear();
+    renderCategories();
+    renderKeys();
+    showToast(`${ids.size} key${ids.size !== 1 ? 's' : ''} moved${category ? ' to ' + category : ''}.`, 'success');
+  } else {
+    vaultData.entries = snapshot;
+    renderKeys();
   }
 });
 
@@ -682,6 +957,16 @@ document.addEventListener('visibilitychange', () => {
 // Native tray / hotkey / close-to-tray hides the window: wipe secrets first.
 if (IS_TAURI && window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('nutcracker://lock', () => lockVault()).catch(() => {});
+}
+
+// Populate the platform autocomplete list from presets.
+const platformDatalist = document.getElementById('platform-suggestions');
+if (platformDatalist) {
+  PLATFORM_PRESETS.forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p.name;
+    platformDatalist.appendChild(opt);
+  });
 }
 
 initAuth();

@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -272,6 +273,65 @@ fn get_vault_path() -> String {
 
 const GLOBAL_HOTKEY: &str = "CommandOrControl+Shift+N";
 const LOCK_EVENT: &str = "nutcracker://lock";
+const LOCK_MONITOR_TICK: Duration = Duration::from_secs(5);
+const SLEEP_GAP_THRESHOLD_MS: i64 = 5_000;
+
+fn unix_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Wall-clock time keeps advancing while the machine is suspended, monotonic
+/// time does not. A large positive gap between the two means we just woke up.
+fn detect_sleep_gap(wall_delta_ms: i64, mono_delta_ms: i64, threshold_ms: i64) -> bool {
+    wall_delta_ms - mono_delta_ms > threshold_ms
+}
+
+#[cfg(target_os = "macos")]
+fn is_screen_locked() -> bool {
+    std::process::Command::new("ioreg")
+        .args(["-n", "Root", "-d1", "-w0"])
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout).contains("\"CGSSessionScreenIsLocked\" = Yes")
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_screen_locked() -> bool {
+    false
+}
+
+/// Background watcher that locks the vault when the OS screen locks or the
+/// machine wakes from sleep/suspend.
+fn spawn_lock_monitor(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last_wall = unix_millis();
+        let mut last_mono = Instant::now();
+        let mut was_locked = is_screen_locked();
+        loop {
+            std::thread::sleep(LOCK_MONITOR_TICK);
+            let wall_now = unix_millis();
+            let mono_now = Instant::now();
+            let wall_delta = wall_now - last_wall;
+            let mono_delta = mono_now.duration_since(last_mono).as_millis() as i64;
+            let slept = detect_sleep_gap(wall_delta, mono_delta, SLEEP_GAP_THRESHOLD_MS);
+            last_wall = wall_now;
+            last_mono = mono_now;
+
+            let locked_now = is_screen_locked();
+            let screen_locked = locked_now && !was_locked;
+            was_locked = locked_now;
+
+            if slept || screen_locked {
+                let _ = app.emit(LOCK_EVENT, ());
+            }
+        }
+    });
+}
 
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -354,6 +414,7 @@ fn main() {
         )
         .setup(|app| {
             create_tray(app.handle())?;
+            spawn_lock_monitor(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 let close_window = window.clone();
                 window.on_window_event(move |event| {
@@ -609,5 +670,16 @@ mod tests {
             None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
         }
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_sleep_gap_detection() {
+        // Normal tick: wall and monotonic clocks advance together.
+        assert!(!detect_sleep_gap(5_000, 5_000, 5_000));
+        assert!(!detect_sleep_gap(5_100, 5_000, 5_000));
+        // Machine slept for two minutes: wall clock jumps far ahead.
+        assert!(detect_sleep_gap(125_000, 5_000, 5_000));
+        // Backwards clock adjustment must not be mistaken for sleep.
+        assert!(!detect_sleep_gap(1_000, 5_000, 5_000));
     }
 }
