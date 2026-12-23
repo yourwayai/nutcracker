@@ -108,17 +108,27 @@ const vault = {
     }
     return api.post('/api/vault/change_password', { old_password: oldPw, new_password: newPw });
   },
-  async export(pw, path) {
+  async export(pw, path, encrypted = false, passphrase = '') {
     const inv = getTauriInvoke();
     if (inv) {
       try {
-        await inv('export_vault', { password: pw, path: path || null });
+        await inv('export_vault', {
+          password: pw,
+          path: path || null,
+          encrypted: Boolean(encrypted),
+          passphrase: passphrase || '',
+        });
         return { ok: true };
       } catch (e) {
         return { ok: false, error: errorMessage(e) };
       }
     }
-    return api.post('/api/vault/export', { password: pw, path });
+    return api.post('/api/vault/export', {
+      password: pw,
+      path,
+      encrypted: Boolean(encrypted),
+      passphrase: passphrase || '',
+    });
   },
   async getPath() {
     const inv = getTauriInvoke();
@@ -240,6 +250,40 @@ function showToast(msg, type = '') {
   setTimeout(() => el.classList.remove('show'), 2800);
 }
 
+// ─── Password strength & generator ───────────────────────────────────────────
+function renderStrengthMeter(meterEl, password) {
+  if (!meterEl) return;
+  const fill = meterEl.querySelector('.pw-strength-fill');
+  const label = meterEl.querySelector('.pw-strength-label');
+  const feedback = meterEl.querySelector('.pw-strength-feedback');
+  if (!password) {
+    meterEl.dataset.score = '0';
+    fill.style.width = '0%';
+    label.textContent = 'Password strength';
+    feedback.textContent = '';
+    return;
+  }
+  const result = PASSWORD_TOOLS.estimatePasswordStrength(password);
+  meterEl.dataset.score = String(result.score);
+  fill.style.width = `${(result.score + 1) * 20}%`;
+  label.textContent = `${result.label} · ${result.entropyBits} bits`;
+  feedback.textContent = result.feedback[0] || (result.score >= 3 ? 'Good to go' : '');
+}
+
+function fillGeneratedPassword(pwInputId, confirmInputId, meterEl) {
+  const pw = PASSWORD_TOOLS.generatePassword(20);
+  const pwInput = document.getElementById(pwInputId);
+  const confirmInput = confirmInputId ? document.getElementById(confirmInputId) : null;
+  pwInput.value = pw;
+  pwInput.type = 'text';
+  if (confirmInput) {
+    confirmInput.value = pw;
+    confirmInput.type = 'text';
+  }
+  renderStrengthMeter(meterEl, pw);
+  return pw;
+}
+
 // ─── Idle lock & clipboard hygiene ───────────────────────────────────────────
 let idleTimer = null;
 let clipboardTimer = null;
@@ -322,18 +366,31 @@ document.getElementById('toggle-pw').addEventListener('click', () => {
 async function initAuth() {
   const res = await vault.exists();
   const exists = res.exists;
+  const creating = !exists;
   if (exists) {
     document.getElementById('auth-title').textContent = 'Unlock Vault';
     document.getElementById('auth-subtitle').textContent = 'Enter your master password to access your API keys.';
     document.getElementById('auth-btn-text').textContent = 'Unlock';
-    document.getElementById('confirm-pw-group').style.display = 'none';
   } else {
     document.getElementById('auth-title').textContent = 'Create Vault';
     document.getElementById('auth-subtitle').textContent = "Set a master password to protect your API keys. Don't forget it — there's no recovery.";
     document.getElementById('auth-btn-text').textContent = 'Create Vault';
-    document.getElementById('confirm-pw-group').style.display = '';
   }
+  document.getElementById('confirm-pw-group').style.display = creating ? '' : 'none';
+  document.getElementById('pw-strength').style.display = creating ? '' : 'none';
+  document.getElementById('btn-generate-pw').style.display = creating ? 'inline-flex' : 'none';
+  document.getElementById('master-pw').type = 'password';
+  renderStrengthMeter(document.getElementById('pw-strength'), creating ? document.getElementById('master-pw').value.trim() : '');
 }
+
+document.getElementById('master-pw').addEventListener('input', () => {
+  renderStrengthMeter(document.getElementById('pw-strength'), document.getElementById('master-pw').value.trim());
+});
+
+document.getElementById('btn-generate-pw').addEventListener('click', () => {
+  fillGeneratedPassword('master-pw', 'confirm-pw', document.getElementById('pw-strength'));
+  showToast('Strong password generated — store it somewhere safe.', 'success');
+});
 
 document.getElementById('auth-submit').addEventListener('click', handleAuth);
 document.getElementById('master-pw').addEventListener('keydown', e => { if (e.key === 'Enter') handleAuth(); });
@@ -865,9 +922,21 @@ document.getElementById('btn-settings').addEventListener('click', () => {
   document.getElementById('old-pw').value = '';
   document.getElementById('new-pw').value = '';
   document.getElementById('new-pw-confirm').value = '';
+  document.getElementById('new-pw').type = 'password';
+  document.getElementById('new-pw-confirm').type = 'password';
+  renderStrengthMeter(document.getElementById('settings-pw-strength'), '');
   document.getElementById('settings-error').textContent = '';
   document.getElementById('idle-timeout').value = String(getIdleTimeout());
   openModal('modal-settings');
+});
+
+document.getElementById('new-pw').addEventListener('input', () => {
+  renderStrengthMeter(document.getElementById('settings-pw-strength'), document.getElementById('new-pw').value.trim());
+});
+
+document.getElementById('btn-generate-new-pw').addEventListener('click', () => {
+  fillGeneratedPassword('new-pw', 'new-pw-confirm', document.getElementById('settings-pw-strength'));
+  showToast('Strong password generated — store it somewhere safe.', 'success');
 });
 
 document.getElementById('idle-timeout').addEventListener('change', (e) => {
@@ -895,22 +964,56 @@ document.getElementById('btn-change-pw').addEventListener('click', async () => {
   showToast('Master password changed successfully.', 'success');
 });
 
+function syncExportFormat() {
+  const encrypted = document.getElementById('export-format').value === 'encrypted';
+  const pathInput = document.getElementById('export-path');
+  const newDefault = encrypted ? '~/nutcracker-export.ncexport' : '~/nutcracker-export.json';
+  const oldDefault = encrypted ? '~/nutcracker-export.json' : '~/nutcracker-export.ncexport';
+  if (pathInput.value.trim() === oldDefault) pathInput.value = '';
+  pathInput.placeholder = newDefault;
+  document.getElementById('export-passphrase-group').style.display = encrypted ? '' : 'none';
+  document.getElementById('export-desc').textContent = encrypted
+    ? 'Encrypt the export with AES-256-GCM. Leave the passphrase blank to reuse your master password.'
+    : 'Export all your API keys as a plain JSON file. Keep this file secure!';
+  if (!encrypted) {
+    document.getElementById('export-passphrase').value = '';
+    renderStrengthMeter(document.getElementById('export-pw-strength'), '');
+  }
+}
+
 document.getElementById('btn-export').addEventListener('click', () => {
+  document.getElementById('export-format').value = 'encrypted';
   document.getElementById('export-path').value = '';
+  document.getElementById('export-passphrase').value = '';
   document.getElementById('export-error').textContent = '';
+  syncExportFormat();
+  renderStrengthMeter(document.getElementById('export-pw-strength'), '');
   openModal('modal-export');
   document.getElementById('export-path').focus();
 });
 
+document.getElementById('export-format').addEventListener('change', syncExportFormat);
+
+document.getElementById('export-passphrase').addEventListener('input', () => {
+  renderStrengthMeter(document.getElementById('export-pw-strength'), document.getElementById('export-passphrase').value.trim());
+});
+
 document.getElementById('btn-confirm-export').addEventListener('click', async () => {
+  const encrypted = document.getElementById('export-format').value === 'encrypted';
   const dest = document.getElementById('export-path').value.trim();
+  const passphrase = document.getElementById('export-passphrase').value.trim();
   const errEl = document.getElementById('export-error');
   const exportPath = dest || undefined;
   errEl.textContent = '';
-  const res = await vault.export(masterPassword, exportPath);
+  if (encrypted && passphrase && passphrase.length < 8) {
+    errEl.textContent = 'Export passphrase must be at least 8 characters.';
+    return;
+  }
+  const res = await vault.export(masterPassword, exportPath, encrypted, encrypted ? passphrase : '');
   if (res.ok) {
     closeModal('modal-export');
-    showToast('Exported successfully to ' + (exportPath || '~/nutcracker-export.json'), 'success');
+    const defaultPath = encrypted ? '~/nutcracker-export.ncexport' : '~/nutcracker-export.json';
+    showToast((encrypted ? 'Encrypted export saved to ' : 'Exported successfully to ') + (exportPath || defaultPath), 'success');
   } else {
     errEl.textContent = res.error || 'Export failed.';
   }

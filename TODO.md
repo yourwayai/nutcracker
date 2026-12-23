@@ -61,7 +61,7 @@
 
 ## 🚀 v0.3+ 后续路线图 (Roadmap)
 
-> 当前基线（2026-12-20）：Python 回归 24 项、Rust 原生 14 项，CI 已覆盖测试、Ruff、rustfmt 与 Clippy。
+> 当前基线（2026-12-23）：Python 回归 28 项（含 3 项 Node 密码工具单测）、Rust 原生 15 项，CI 已覆盖测试、Ruff、rustfmt 与 Clippy。
 > 上述历史条目中的用例数为当时的记录，不代表当前数量。
 
 ### v0.2.x — 收尾与加固（2026-12-19 已完成）
@@ -83,7 +83,7 @@
 ### v0.4 — 安全升级与导入迁移
 - [ ] 新金库使用 Argon2id，兼容旧 PBKDF2 金库并支持平滑迁移
 - [ ] Touch ID / 系统钥匙串快捷解锁（主密码仍为根凭据）
-- [ ] 主密码强度评估与生成器；支持加密格式导出
+- [x] 主密码强度评估与生成器（`src/renderer/password-tools.js`，创建金库、修改密码、导出弹窗均带强度条）；支持加密格式导出（`.ncexport` 信封：AES-256-GCM + PBKDF2-HMAC-SHA256 310,000 次，可选独立导出口令或复用主密码，Python/Rust 双端格式一致）
 - [ ] 从 `.env`、JSON、1Password / Bitwarden CSV 导入
 - [ ] 加密备份与恢复、金库历史快照（保持零知识）
 

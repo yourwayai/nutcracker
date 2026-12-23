@@ -14,12 +14,36 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::ShortcutState;
 
-use nutcracker::crypto::{decrypt, derive_key, encrypt, VaultError, NONCE_BYTES, SALT_BYTES};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use nutcracker::crypto::{
+    decrypt, derive_key, encrypt, VaultError, NONCE_BYTES, PBKDF2_ITERS, SALT_BYTES,
+};
 use rand::RngCore;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
 const MIN_PASSWORD_LEN: usize = 8;
+const EXPORT_FORMAT: &str = "nutcracker-encrypted-export";
+const EXPORT_VERSION: u32 = 1;
+
+fn build_encrypted_export(payload: &str, passphrase: &str) -> Result<String, VaultError> {
+    let mut salt = [0u8; SALT_BYTES];
+    rand::thread_rng().fill_bytes(&mut salt);
+    let key = derive_key(passphrase, &salt);
+    let blob = encrypt(payload, &key)?;
+    let (nonce, ciphertext) = blob.split_at(NONCE_BYTES);
+    let envelope = serde_json::json!({
+        "format": EXPORT_FORMAT,
+        "version": EXPORT_VERSION,
+        "kdf": "pbkdf2-sha256",
+        "iterations": PBKDF2_ITERS,
+        "cipher": "aes-256-gcm",
+        "salt": BASE64.encode(salt),
+        "nonce": BASE64.encode(nonce),
+        "ciphertext": BASE64.encode(ciphertext),
+    });
+    serde_json::to_string_pretty(&envelope).map_err(|e| VaultError::internal(e.to_string()))
+}
 
 fn get_vault_file_path() -> Result<PathBuf, VaultError> {
     if let Ok(file_path) = std::env::var("NUTCRACKER_VAULT_FILE") {
@@ -210,10 +234,22 @@ fn change_password(old_password: String, new_password: String) -> Result<(), Vau
 }
 
 #[tauri::command]
-fn export_vault(password: String, path: Option<String>) -> Result<(), VaultError> {
+fn export_vault(
+    password: String,
+    path: Option<String>,
+    encrypted: Option<bool>,
+    passphrase: Option<String>,
+) -> Result<(), VaultError> {
     let password = Zeroizing::new(password);
+    let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
+    let encrypted = encrypted.unwrap_or(false);
     if password.is_empty() {
         return Err(VaultError::invalid_argument("Password required"));
+    }
+    if !passphrase.is_empty() && passphrase.chars().count() < MIN_PASSWORD_LEN {
+        return Err(VaultError::invalid_argument(
+            "Export passphrase must be at least 8 characters.",
+        ));
     }
     let vault_path = get_vault_file_path()?;
     if !vault_path.exists() {
@@ -230,6 +266,23 @@ fn export_vault(password: String, path: Option<String>) -> Result<(), VaultError
         decrypt(blob, &key).map_err(|_| VaultError::auth_failed("Wrong master password."))?,
     );
 
+    // A blank passphrase reuses the already-verified master password.
+    let output = if encrypted {
+        let export_pass = if passphrase.is_empty() {
+            password.clone()
+        } else {
+            passphrase.clone()
+        };
+        Zeroizing::new(build_encrypted_export(&text, &export_pass)?)
+    } else {
+        text
+    };
+
+    let default_name = if encrypted {
+        "nutcracker-export.ncexport"
+    } else {
+        "nutcracker-export.json"
+    };
     let target_path = match path {
         Some(p) if !p.trim().is_empty() => {
             if let Some(stripped) = p.strip_prefix("~/") {
@@ -242,15 +295,15 @@ fn export_vault(password: String, path: Option<String>) -> Result<(), VaultError
             }
         }
         _ => dirs::home_dir()
-            .map(|h| h.join("nutcracker-export.json"))
-            .unwrap_or_else(|| PathBuf::from("nutcracker-export.json")),
+            .map(|h| h.join(default_name))
+            .unwrap_or_else(|| PathBuf::from(default_name)),
     };
 
     if let Some(parent) = target_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    // Plaintext export contains raw API keys: create with owner-only 0600
-    // permissions and tighten any pre-existing file before writing.
+    // Exports hold either raw API keys or an encrypted payload: create with
+    // owner-only 0600 permissions and tighten any pre-existing file first.
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -259,7 +312,7 @@ fn export_vault(password: String, path: Option<String>) -> Result<(), VaultError
         .open(&target_path)
         .map_err(|e| VaultError::internal(e.to_string()))?;
     let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-    file.write_all(text.as_bytes())
+    file.write_all(output.as_bytes())
         .map_err(|e| VaultError::internal(e.to_string()))?;
     Ok(())
 }
@@ -645,12 +698,13 @@ mod tests {
         let export_path = temp_dir.join("export.json");
         let export_arg = Some(export_path.to_string_lossy().to_string());
         assert_eq!(
-            export_vault("WrongPass123!".to_string(), export_arg.clone())
+            export_vault("WrongPass123!".to_string(), export_arg.clone(), None, None)
                 .unwrap_err()
                 .code(),
             "AUTH_FAILED"
         );
-        export_vault("NewCommandPass456!".to_string(), export_arg).expect("export failed");
+        export_vault("NewCommandPass456!".to_string(), export_arg, None, None)
+            .expect("export failed");
         let export_mode = fs::metadata(&export_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(export_mode, 0o600);
         let exported = fs::read_to_string(&export_path).unwrap();
@@ -661,6 +715,134 @@ mod tests {
         assert_eq!(vault_mode, 0o600);
 
         // restore env & cleanup
+        match original_file {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
+        match original_dir {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_DIR", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_encrypted_export_format_and_passphrase_fallback() {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+
+        let _guard = lock_env();
+        let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("nutcracker_export_test_{}", rand::random::<u32>()));
+        let vault_path = temp_dir.join("vault.enc");
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &vault_path);
+
+        create_vault("MasterPass123!".to_string()).expect("create_vault failed");
+        let data = serde_json::json!({
+            "entries": [{"id": "e1", "platform": "OpenAI", "value": "sk-secret-value-123"}]
+        });
+        save_vault("MasterPass123!".to_string(), data).expect("save failed");
+
+        // 1. Encrypted export protected by an independent passphrase
+        let export_path = temp_dir.join("backup.ncexport");
+        export_vault(
+            "MasterPass123!".to_string(),
+            Some(export_path.to_string_lossy().to_string()),
+            Some(true),
+            Some("ExportPass456!".to_string()),
+        )
+        .expect("encrypted export failed");
+
+        let mode = fs::metadata(&export_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let raw = fs::read_to_string(&export_path).unwrap();
+        assert!(
+            !raw.contains("sk-secret-value-123"),
+            "encrypted export must not leak plaintext"
+        );
+        let envelope: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(envelope["format"], "nutcracker-encrypted-export");
+        assert_eq!(envelope["version"].as_u64(), Some(1));
+        assert_eq!(envelope["kdf"], "pbkdf2-sha256");
+        assert_eq!(
+            envelope["iterations"].as_u64(),
+            Some(u64::from(PBKDF2_ITERS))
+        );
+        assert_eq!(envelope["cipher"], "aes-256-gcm");
+
+        let salt = B64.decode(envelope["salt"].as_str().unwrap()).unwrap();
+        let nonce = B64.decode(envelope["nonce"].as_str().unwrap()).unwrap();
+        let ciphertext = B64
+            .decode(envelope["ciphertext"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(salt.len(), SALT_BYTES);
+        assert_eq!(nonce.len(), NONCE_BYTES);
+        let mut blob = Vec::with_capacity(nonce.len() + ciphertext.len());
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&ciphertext);
+
+        let key = derive_key("ExportPass456!", &salt);
+        let plaintext =
+            Zeroizing::new(decrypt(&blob, &key).expect("decrypt with export passphrase"));
+        let parsed: Value = serde_json::from_str(&plaintext).unwrap();
+        assert_eq!(parsed["entries"][0]["value"], "sk-secret-value-123");
+        // A different passphrase must not decrypt the export.
+        let wrong_key = derive_key("WrongExportPass!", &salt);
+        assert!(decrypt(&blob, &wrong_key).is_err());
+
+        // 2. Blank passphrase falls back to the master password
+        let fallback_path = temp_dir.join("backup-master.ncexport");
+        export_vault(
+            "MasterPass123!".to_string(),
+            Some(fallback_path.to_string_lossy().to_string()),
+            Some(true),
+            None,
+        )
+        .expect("encrypted export with master password failed");
+        let env2: Value =
+            serde_json::from_str(&fs::read_to_string(&fallback_path).unwrap()).unwrap();
+        let salt2 = B64.decode(env2["salt"].as_str().unwrap()).unwrap();
+        let nonce2 = B64.decode(env2["nonce"].as_str().unwrap()).unwrap();
+        let ct2 = B64.decode(env2["ciphertext"].as_str().unwrap()).unwrap();
+        let mut blob2 = Vec::with_capacity(nonce2.len() + ct2.len());
+        blob2.extend_from_slice(&nonce2);
+        blob2.extend_from_slice(&ct2);
+        let key2 = derive_key("MasterPass123!", &salt2);
+        let plain2 = Zeroizing::new(decrypt(&blob2, &key2).expect("decrypt with master password"));
+        assert!(plain2.contains("sk-secret-value-123"));
+
+        // 3. Short export passphrase is rejected
+        let short_err = export_vault(
+            "MasterPass123!".to_string(),
+            Some(
+                temp_dir
+                    .join("short.ncexport")
+                    .to_string_lossy()
+                    .to_string(),
+            ),
+            Some(true),
+            Some("short".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(short_err.code(), "INVALID_ARGUMENT");
+
+        // 4. Wrong master password is rejected for encrypted exports too
+        let wrong_err = export_vault(
+            "WrongMaster123!".to_string(),
+            Some(
+                temp_dir
+                    .join("wrong.ncexport")
+                    .to_string_lossy()
+                    .to_string(),
+            ),
+            Some(true),
+            Some("ExportPass456!".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(wrong_err.code(), "AUTH_FAILED");
+
         match original_file {
             Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
             None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),

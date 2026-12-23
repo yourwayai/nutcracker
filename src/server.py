@@ -4,6 +4,7 @@ Nutcracker — API Key Manager
 Local HTTP server backend with AES-256-GCM encryption.
 """
 
+import base64
 import http.server
 import json
 import os
@@ -41,10 +42,13 @@ def get_configured_port() -> int:
 VAULT_DIR  = get_vault_dir()
 VAULT_FILE = get_vault_file()
 SALT_BYTES = 32
+NONCE_BYTES = 12
 PBKDF2_ITERS = 310_000
 PORT = get_configured_port()
 MIN_PASSWORD_LEN = 8
 MAX_BODY_BYTES = 10 * 1024 * 1024
+EXPORT_FORMAT = 'nutcracker-encrypted-export'
+EXPORT_VERSION = 1
 
 # ── Crypto ─────────────────────────────────────────────────────────────────────
 def derive_key(password: str, salt: bytes) -> bytes:
@@ -214,9 +218,30 @@ def change_password(old_pw: str, new_pw: str) -> dict:
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
 
-def export_vault(password: str, export_path: str) -> dict:
+def build_encrypted_export(payload_text: str, passphrase: str) -> str:
+    """Wrap a vault payload in a self-describing, passphrase-encrypted envelope."""
+    salt = secrets.token_bytes(SALT_BYTES)
+    key = derive_key(passphrase, salt)
+    blob = encrypt(payload_text, key)
+    nonce, ciphertext = blob[:NONCE_BYTES], blob[NONCE_BYTES:]
+    envelope = {
+        'format': EXPORT_FORMAT,
+        'version': EXPORT_VERSION,
+        'kdf': 'pbkdf2-sha256',
+        'iterations': PBKDF2_ITERS,
+        'cipher': 'aes-256-gcm',
+        'salt': base64.b64encode(salt).decode('ascii'),
+        'nonce': base64.b64encode(nonce).decode('ascii'),
+        'ciphertext': base64.b64encode(ciphertext).decode('ascii'),
+    }
+    return json.dumps(envelope, indent=2)
+
+
+def export_vault(password: str, export_path: str, encrypted: bool = False, passphrase: str = '') -> dict:
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
+    if passphrase and len(passphrase) < MIN_PASSWORD_LEN:
+        return error_response(ErrorCode.INVALID_ARGUMENT, 'Export passphrase must be at least 8 characters.')
     if not vault_exists():
         return error_response(ErrorCode.VAULT_NOT_FOUND, 'Vault file not found.')
     try:
@@ -224,7 +249,7 @@ def export_vault(password: str, export_path: str) -> dict:
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, f'Failed to read vault file: {e}')
 
-    if len(raw) < SALT_BYTES + 12 + 16:
+    if len(raw) < SALT_BYTES + NONCE_BYTES + 16:
         return error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file.')
 
     salt = raw[:SALT_BYTES]
@@ -236,18 +261,23 @@ def export_vault(password: str, export_path: str) -> dict:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
 
     try:
+        if encrypted:
+            # A blank passphrase reuses the already-verified master password.
+            output = build_encrypted_export(text, passphrase or password)
+        else:
+            output = text
         target = Path(export_path).expanduser().resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
-        # Plaintext export contains raw API keys: create with owner-only 0600
-        # permissions (and tighten pre-existing files before writing).
+        # Exports contain either raw API keys or an encrypted payload: create
+        # with owner-only 0600 permissions (and tighten pre-existing files).
         fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             os.fchmod(fd, 0o600)
         except OSError:
             pass
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            f.write(text)
-        return {'ok': True}
+            f.write(output)
+        return {'ok': True, 'encrypted': bool(encrypted)}
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
 
@@ -424,8 +454,11 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
 
         elif path == '/api/vault/export':
             pw   = req.get('password', '')
-            dest = req.get('path', str(Path.home() / 'nutcracker-export.json'))
-            self.send_json(export_vault(pw, dest))
+            encrypted = bool(req.get('encrypted', False))
+            passphrase = req.get('passphrase', '') or ''
+            default_name = 'nutcracker-export.ncexport' if encrypted else 'nutcracker-export.json'
+            dest = req.get('path') or str(Path.home() / default_name)
+            self.send_json(export_vault(pw, dest, encrypted=encrypted, passphrase=passphrase))
 
         elif path == '/api/app/quit':
             self.send_json({'ok': True})

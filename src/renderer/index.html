@@ -39,6 +39,17 @@
         </div>
       </div>
 
+      <div class="pw-strength" id="pw-strength" data-score="0" style="display:none">
+        <div class="pw-strength-track"><div class="pw-strength-fill"></div></div>
+        <div class="pw-strength-row">
+          <span class="pw-strength-label">Password strength</span>
+          <span class="pw-strength-feedback"></span>
+        </div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm pw-generate" id="btn-generate-pw" style="display:none">
+        Generate strong password
+      </button>
+
       <div class="auth-error" id="auth-error"></div>
 
       <button class="btn btn-primary btn-full" id="auth-submit">
@@ -250,6 +261,16 @@
           <div class="form-group">
             <label>New Password</label>
             <input type="password" id="new-pw" placeholder="New master password" />
+            <div class="pw-strength" id="settings-pw-strength" data-score="0">
+              <div class="pw-strength-track"><div class="pw-strength-fill"></div></div>
+              <div class="pw-strength-row">
+                <span class="pw-strength-label">Password strength</span>
+                <span class="pw-strength-feedback"></span>
+              </div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm pw-generate" id="btn-generate-new-pw">
+              Generate strong password
+            </button>
           </div>
           <div class="form-group">
             <label>Confirm New Password</label>
@@ -276,8 +297,8 @@
         <hr class="divider" />
         <div class="settings-section">
           <h4>Export</h4>
-          <p class="settings-desc">Export all your API keys as a plain JSON file. Keep this file secure!</p>
-          <button class="btn btn-ghost" id="btn-export">Export as JSON…</button>
+          <p class="settings-desc">Export all your API keys as plain JSON or an AES-256-GCM encrypted file. Keep it secure!</p>
+          <button class="btn btn-ghost" id="btn-export">Export vault…</button>
         </div>
         <hr class="divider" />
         <div class="settings-section">
@@ -296,10 +317,28 @@
         <button class="close-btn" data-modal="modal-export">✕</button>
       </div>
       <div class="modal-body">
-        <p class="settings-desc">Export all your API keys as a plain JSON file. Keep this file secure!</p>
+        <div class="form-group">
+          <label for="export-format">Format</label>
+          <select id="export-format">
+            <option value="encrypted" selected>Encrypted export (.ncexport) — recommended</option>
+            <option value="plain">Plain JSON (.json)</option>
+          </select>
+        </div>
+        <p class="settings-desc" id="export-desc">Encrypt the export with AES-256-GCM. Leave the passphrase blank to reuse your master password.</p>
         <div class="form-group">
           <label for="export-path">Export path</label>
-          <input type="text" id="export-path" class="mono" placeholder="~/nutcracker-export.json" />
+          <input type="text" id="export-path" class="mono" placeholder="~/nutcracker-export.ncexport" />
+        </div>
+        <div class="form-group" id="export-passphrase-group">
+          <label for="export-passphrase">Encryption passphrase (optional)</label>
+          <input type="password" id="export-passphrase" placeholder="Leave blank to use your master password" autocomplete="new-password" />
+          <div class="pw-strength" id="export-pw-strength" data-score="0">
+            <div class="pw-strength-track"><div class="pw-strength-fill"></div></div>
+            <div class="pw-strength-row">
+              <span class="pw-strength-label">Password strength</span>
+              <span class="pw-strength-feedback"></span>
+            </div>
+          </div>
         </div>
         <div class="modal-error" id="export-error"></div>
       </div>
@@ -351,6 +390,7 @@
   <!-- Toast -->
   <div class="toast" id="toast"></div>
 
+  <script src="password-tools.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

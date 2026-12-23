@@ -408,6 +408,43 @@ input:focus, textarea:focus { border-color: var(--accent); }
 }
 .eye-btn:hover { color: var(--text); }
 
+/* Password strength meter & generator */
+.pw-strength { margin-top: 2px; }
+.pw-strength-track {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--bg3);
+  overflow: hidden;
+}
+.pw-strength-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 3px;
+  background: var(--danger);
+  transition: width 0.2s ease, background 0.2s ease;
+}
+.pw-strength[data-score="1"] .pw-strength-fill { background: #f97316; }
+.pw-strength[data-score="2"] .pw-strength-fill { background: #eab308; }
+.pw-strength[data-score="3"] .pw-strength-fill { background: #84cc16; }
+.pw-strength[data-score="4"] .pw-strength-fill { background: var(--success); }
+.pw-strength-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--text2);
+  line-height: 1.4;
+}
+.pw-strength-label { font-weight: 600; white-space: nowrap; }
+.pw-strength-feedback { text-align: right; }
+.pw-strength[data-score="0"] .pw-strength-label { color: var(--danger); }
+.pw-strength[data-score="1"] .pw-strength-label { color: #f97316; }
+.pw-strength[data-score="2"] .pw-strength-label { color: #eab308; }
+.pw-strength[data-score="3"] .pw-strength-label { color: #84cc16; }
+.pw-strength[data-score="4"] .pw-strength-label { color: var(--success); }
+.pw-generate { align-self: flex-start; margin-top: 2px; }
+
 /* ── Modals ────────────────────────────── */
 .modal-overlay {
   position: fixed; inset: 0;

@@ -48,7 +48,8 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
   - Preset platform categories with icons and brand colors (OpenAI, Anthropic, AWS, GitHub, Stripe, Google, Groq, and more) plus custom categories; new entries are auto-categorized.
   - Instant fuzzy search across platform, label, category, and notes; favorites pinned to the top and a Recently Used view sorted by last use.
   - One-click copy-to-clipboard with masked credential view; batch selection to delete or move entries between categories.
-  - Master password migration & full JSON export.
+  - Master password strength meter and cryptographically secure password generator; master password migration.
+  - Export as plain JSON or as a portable AES-256-GCM encrypted file (`.ncexport`, PBKDF2-HMAC-SHA256 with 310,000 iterations, optional independent passphrase or master password fallback).
 - **Instant Access & Safety Defaults**:
   - Global hotkey **Ctrl/Cmd+Shift+N** and system tray: show/hide instantly; closing the window hides it to tray instead of quitting.
   - Configurable idle auto-lock (1 / 5 / 15 / 30 minutes or never); locks immediately when the window is hidden or the page becomes invisible.
@@ -124,7 +125,7 @@ python3 tests/run_all.py
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-**Key Test Coverage (24 Test Cases):**
+**Key Test Coverage (28 Test Cases):**
 - **Zero-Pollution Test Isolation**: Tests run in an isolated temporary directory with dynamic ephemeral port allocation (`find_free_port()`), guaranteeing zero collision and zero impact on your production `~/.nutcracker/vault.enc`.
 - **Intelligent Headless Auto-Detection**: Validates CLI `--headless` flag and environment auto-detection across CI, non-TTY pipes, and headless servers without graphical displays.
 - **Standardized API Error Codes**: Structured `{ ok: false, code: "...", error: "..." }` responses aligned across Python and Rust (`AUTH_FAILED`, `VAULT_CORRUPTED`, `VAULT_NOT_FOUND`, `INVALID_ARGUMENT`).
@@ -132,7 +133,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - **Memory Zeroization, Fuzzing & Scale Stress Testing**: Rust native layer wipes master passwords, derived 32-byte keys, and plaintext buffers via `zeroize`; includes deterministic fuzz tests, a `cargo-fuzz` harness (`src-tauri/fuzz`), and 5,000+ entry vault rotation stress tests.
 - **Cryptographic Guarantees**: PBKDF2-HMAC-SHA256 (310,000 iterations), AES-256-GCM authenticated encryption, deterministic key derivation, and single-byte tampering detection.
 - **Dual-Runtime Interoperability**: Verifies 100% data compatibility between Python and Tauri Rust native backends.
-- **API Full Lifecycle**: Vault initialization, authentication, credential CRUD, master password migration, and full JSON export.
+- **API Full Lifecycle**: Vault initialization, authentication, credential CRUD, master password migration, plain JSON export, and encrypted `.ncexport` export with passphrase verification.
+- **Password Tools**: Node-based unit tests for the renderer strength estimator (weak/common/sequence penalties) and CSPRNG password generator.
 
 ---
 

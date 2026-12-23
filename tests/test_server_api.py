@@ -426,5 +426,84 @@ class TestServerAPI(unittest.TestCase):
         self.assertIsNotNone(NutcrackerHandler._resolve_static("style.css"))
 
 
+    def test_12_encrypted_export_format(self):
+        import base64
+
+        from src.server import decrypt, derive_key
+
+        encrypted_path = Path(self.temp_dir) / "exported_vault.ncexport"
+        res = self._post("/api/vault/export", {
+            "password": "NewSecretPassword888!",
+            "path": str(encrypted_path),
+            "encrypted": True,
+            "passphrase": "ExportPassphrase123!",
+        })
+        self.assertTrue(res.get("ok"), f"Encrypted export failed: {res}")
+        self.assertTrue(res.get("encrypted"))
+        self.assertEqual(encrypted_path.stat().st_mode & 0o777, 0o600)
+
+        raw = encrypted_path.read_text(encoding="utf-8")
+        # Ciphertext must not leak any plaintext secret or platform name.
+        self.assertNotIn("sk-ant-api03-testkey", raw)
+        self.assertNotIn("OpenAI Production", raw)
+
+        envelope = json.loads(raw)
+        self.assertEqual(envelope["format"], "nutcracker-encrypted-export")
+        self.assertEqual(envelope["version"], 1)
+        self.assertEqual(envelope["kdf"], "pbkdf2-sha256")
+        self.assertEqual(envelope["iterations"], 310_000)
+        self.assertEqual(envelope["cipher"], "aes-256-gcm")
+
+        salt = base64.b64decode(envelope["salt"])
+        nonce = base64.b64decode(envelope["nonce"])
+        ciphertext = base64.b64decode(envelope["ciphertext"])
+        self.assertEqual(len(salt), 32)
+        self.assertEqual(len(nonce), 12)
+
+        key = derive_key("ExportPassphrase123!", salt)
+        plaintext = decrypt(nonce + ciphertext, key)
+        data = json.loads(plaintext)
+        self.assertEqual(len(data["entries"]), 2)
+        self.assertEqual(data["entries"][0]["title"], "OpenAI Production")
+
+        # Wrong passphrase cannot decrypt the export.
+        wrong_key = derive_key("WrongExportPassphrase!", salt)
+        with self.assertRaises(Exception):
+            decrypt(nonce + ciphertext, wrong_key)
+
+        # Blank passphrase falls back to the master password.
+        fallback_path = Path(self.temp_dir) / "exported_master.ncexport"
+        res_fb = self._post("/api/vault/export", {
+            "password": "NewSecretPassword888!",
+            "path": str(fallback_path),
+            "encrypted": True,
+        })
+        self.assertTrue(res_fb.get("ok"), f"Fallback export failed: {res_fb}")
+        env2 = json.loads(fallback_path.read_text(encoding="utf-8"))
+        key2 = derive_key("NewSecretPassword888!", base64.b64decode(env2["salt"]))
+        plain2 = decrypt(base64.b64decode(env2["nonce"]) + base64.b64decode(env2["ciphertext"]), key2)
+        self.assertEqual(len(json.loads(plain2)["entries"]), 2)
+
+        # Short export passphrase is rejected.
+        res_short = self._post("/api/vault/export", {
+            "password": "NewSecretPassword888!",
+            "path": str(Path(self.temp_dir) / "short.ncexport"),
+            "encrypted": True,
+            "passphrase": "short",
+        })
+        self.assertFalse(res_short.get("ok"))
+        self.assertEqual(res_short.get("code"), "INVALID_ARGUMENT")
+
+        # Wrong master password is rejected for encrypted exports too.
+        res_wrong = self._post("/api/vault/export", {
+            "password": "WrongPassword999!",
+            "path": str(Path(self.temp_dir) / "wrong.ncexport"),
+            "encrypted": True,
+            "passphrase": "ExportPassphrase123!",
+        })
+        self.assertFalse(res_wrong.get("ok"))
+        self.assertEqual(res_wrong.get("code"), "AUTH_FAILED")
+
+
 if __name__ == '__main__':
     unittest.main()
