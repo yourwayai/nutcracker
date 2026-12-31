@@ -66,14 +66,15 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 
 ### 1. Prebuilt Packages (Direct Download)
 
-> **Note:** The latest source release is **v0.4.0**. Prebuilt installers are currently available from the v0.2.0 binary release (the most recent release with compiled packages); for v0.3+ features, run from source or build with Cargo below.
+Installers for the latest release (**v0.4.1**) are built automatically by GitHub Actions on every `v*` tag and attached to GitHub Releases:
 
 - **macOS (Apple Silicon / arm64)**:
-  - 📀 [Nutcracker-v0.2.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.dmg) (7.2 MB) — Drag into `Applications` to install.
-  - 📦 [Nutcracker-v0.2.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.zip) (6.8 MB) — Portable archive.
+  - 📀 [Nutcracker-v0.4.1-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.dmg) — Drag into `Applications` to install.
+  - 📦 [Nutcracker-v0.4.1-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.zip) — Portable archive.
 - **Linux (x86_64)**:
-  - 🐧 [nutcracker_0.2.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/nutcracker_0.2.0_amd64.deb) (3.6 MB) — `sudo dpkg -i nutcracker_0.2.0_amd64.deb`
-  - 📦 [Nutcracker-v0.2.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-linux-x86_64.tar.gz) (4.4 MB) — Portable with `install.sh`.
+  - 🐧 [nutcracker_0.4.1_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/nutcracker_0.4.1_amd64.deb) — `sudo dpkg -i nutcracker_0.4.1_amd64.deb`
+  - 📦 [Nutcracker-v0.4.1-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-linux-x86_64.tar.gz) — Portable binary with README and LICENSE.
+- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/SHA256SUMS.txt) — Checksums for all release assets.
 
 ### 2. Run from Source
 

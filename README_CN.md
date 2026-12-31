@@ -68,14 +68,15 @@
 
 ### 1. 预编译安装包直接下载
 
-> **说明：** 最新源码版本为 **v0.4.0**。预编译安装包目前仍来自 v0.2.0 二进制发布（最后一个附带安装包的版本）；如需 v0.3+ 新功能，请参考下方从源码运行或使用 Cargo 构建。
+最新版本（**v0.4.1**）的安装包由 GitHub Actions 在推送 `v*` tag 时自动构建并上传至 GitHub Releases：
 
 - **macOS（Apple Silicon / arm64）**：
-  - 📀 [Nutcracker-v0.2.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.dmg) (7.2 MB) — 打开后直接拖动到 `Applications` 即可安装。
-  - 📦 [Nutcracker-v0.2.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.zip) (6.8 MB) — 免安装便携压缩包。
+  - 📀 [Nutcracker-v0.4.1-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.dmg) — 打开后直接拖动到 `Applications` 即可安装。
+  - 📦 [Nutcracker-v0.4.1-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.zip) — 免安装便携压缩包。
 - **Linux（x86_64）**：
-  - 🐧 [nutcracker_0.2.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/nutcracker_0.2.0_amd64.deb) (3.6 MB) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.2.0_amd64.deb`
-  - 📦 [Nutcracker-v0.2.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-linux-x86_64.tar.gz) (4.4 MB) — 通用 Linux 便携包，内含 `install.sh` 脚本与桌面图标。
+  - 🐧 [nutcracker_0.4.1_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/nutcracker_0.4.1_amd64.deb) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.4.1_amd64.deb`
+  - 📦 [Nutcracker-v0.4.1-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-linux-x86_64.tar.gz) — 通用 Linux 便携包，内含可执行文件、README 与 LICENSE。
+- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/SHA256SUMS.txt) — 所有发布文件的校验和。
 
 ### 2. 源码构建与运行
 
