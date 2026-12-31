@@ -14,6 +14,7 @@ pub enum VaultError {
     AuthFailed(String),
     VaultCorrupted(String),
     VaultNotFound(String),
+    AlreadyExists(String),
     InvalidArgument(String),
     Internal(String),
 }
@@ -28,6 +29,9 @@ impl VaultError {
     pub fn not_found(msg: impl Into<String>) -> Self {
         VaultError::VaultNotFound(msg.into())
     }
+    pub fn already_exists(msg: impl Into<String>) -> Self {
+        VaultError::AlreadyExists(msg.into())
+    }
     pub fn invalid_argument(msg: impl Into<String>) -> Self {
         VaultError::InvalidArgument(msg.into())
     }
@@ -40,6 +44,7 @@ impl VaultError {
             VaultError::AuthFailed(_) => "AUTH_FAILED",
             VaultError::VaultCorrupted(_) => "VAULT_CORRUPTED",
             VaultError::VaultNotFound(_) => "VAULT_NOT_FOUND",
+            VaultError::AlreadyExists(_) => "ALREADY_EXISTS",
             VaultError::InvalidArgument(_) => "INVALID_ARGUMENT",
             VaultError::Internal(_) => "INTERNAL_ERROR",
         }
@@ -50,6 +55,7 @@ impl VaultError {
             VaultError::AuthFailed(m)
             | VaultError::VaultCorrupted(m)
             | VaultError::VaultNotFound(m)
+            | VaultError::AlreadyExists(m)
             | VaultError::InvalidArgument(m)
             | VaultError::Internal(m) => m.as_str(),
         }
@@ -254,6 +260,9 @@ mod tests {
 
         let not_found_err = VaultError::not_found("Vault file not found.");
         assert_eq!(not_found_err.code(), "VAULT_NOT_FOUND");
+
+        let exists_err = VaultError::already_exists("Vault already exists.");
+        assert_eq!(exists_err.code(), "ALREADY_EXISTS");
 
         let arg_err = VaultError::invalid_argument("Password required");
         assert_eq!(arg_err.code(), "INVALID_ARGUMENT");

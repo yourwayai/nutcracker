@@ -202,10 +202,21 @@ function maskKey(val) {
   return val.slice(0, 4) + '•'.repeat(Math.min(val.length - 8, 20)) + val.slice(-4);
 }
 
+function matchPlatformPreset(name) {
+  const tokens = name.split(/[^a-z0-9]+/);
+  return PLATFORM_PRESETS.find(p => p.match.some(m => {
+    if (name === m) return true;
+    // Short aliases (e.g. "hf", "aws") must match a whole token so they do not
+    // accidentally match unrelated platform names.
+    if (m.length < 3) return tokens.includes(m);
+    return name.includes(m);
+  }));
+}
+
 function getPlatformPreset(platform) {
   const name = (platform || '').trim().toLowerCase();
   if (!name) return { name: '', category: '', color: '#6C63FF', glyph: '?' };
-  const hit = PLATFORM_PRESETS.find(p => p.match.some(m => name === m || name.includes(m)));
+  const hit = matchPlatformPreset(name);
   if (hit) return hit;
   let hash = 0;
   for (const ch of name) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
@@ -363,25 +374,62 @@ document.getElementById('toggle-pw').addEventListener('click', () => {
 });
 
 // ─── Auth flow ─────────────────────────────────────────────────────────────────
-async function initAuth() {
-  const res = await vault.exists();
-  const exists = res.exists;
-  const creating = !exists;
-  if (exists) {
-    document.getElementById('auth-title').textContent = 'Unlock Vault';
-    document.getElementById('auth-subtitle').textContent = 'Enter your master password to access your API keys.';
-    document.getElementById('auth-btn-text').textContent = 'Unlock';
-  } else {
+function applyAuthMode(mode) {
+  const creating = mode === 'create';
+  const failed = mode === 'error';
+  const btnText = document.getElementById('auth-btn-text');
+  const submitBtn = document.getElementById('auth-submit');
+  const retryBtn = document.getElementById('btn-auth-retry');
+  const pwInput = document.getElementById('master-pw');
+  const confirmInput = document.getElementById('confirm-pw');
+
+  if (failed) {
+    document.getElementById('auth-title').textContent = 'Vault Unavailable';
+    document.getElementById('auth-subtitle').textContent = 'Nutcracker could not check your vault status. Nothing was changed.';
+    btnText.textContent = 'Unlock';
+  } else if (creating) {
     document.getElementById('auth-title').textContent = 'Create Vault';
     document.getElementById('auth-subtitle').textContent = "Set a master password to protect your API keys. Don't forget it — there's no recovery.";
-    document.getElementById('auth-btn-text').textContent = 'Create Vault';
+    btnText.textContent = 'Create Vault';
+  } else {
+    document.getElementById('auth-title').textContent = 'Unlock Vault';
+    document.getElementById('auth-subtitle').textContent = 'Enter your master password to access your API keys.';
+    btnText.textContent = 'Unlock';
   }
+
   document.getElementById('confirm-pw-group').style.display = creating ? '' : 'none';
   document.getElementById('pw-strength').style.display = creating ? '' : 'none';
   document.getElementById('btn-generate-pw').style.display = creating ? 'inline-flex' : 'none';
-  document.getElementById('master-pw').type = 'password';
-  renderStrengthMeter(document.getElementById('pw-strength'), creating ? document.getElementById('master-pw').value.trim() : '');
+  pwInput.type = 'password';
+  pwInput.disabled = failed;
+  confirmInput.disabled = failed;
+  submitBtn.style.display = failed ? 'none' : '';
+  submitBtn.disabled = false;
+  retryBtn.style.display = failed ? '' : 'none';
+  renderStrengthMeter(document.getElementById('pw-strength'), creating ? pwInput.value.trim() : '');
 }
+
+async function initAuth() {
+  const errEl = document.getElementById('auth-error');
+  errEl.textContent = '';
+  document.getElementById('auth-title').textContent = 'Checking Vault…';
+  document.getElementById('auth-subtitle').textContent = 'Verifying your local vault status.';
+  let res;
+  try {
+    res = await vault.exists();
+  } catch (e) {
+    res = { ok: false, error: errorMessage(e) };
+  }
+  if (!res || !res.ok) {
+    // Never fall through to "Create Vault" when the status check failed.
+    applyAuthMode('error');
+    errEl.textContent = (res && res.error) || 'Failed to check vault status.';
+    return;
+  }
+  applyAuthMode(res.exists ? 'unlock' : 'create');
+}
+
+document.getElementById('btn-auth-retry').addEventListener('click', initAuth);
 
 document.getElementById('master-pw').addEventListener('input', () => {
   renderStrengthMeter(document.getElementById('pw-strength'), document.getElementById('master-pw').value.trim());
@@ -403,7 +451,11 @@ async function handleAuth() {
   if (!pw) { errEl.textContent = 'Please enter your master password.'; return; }
 
   const existsRes = await vault.exists();
-  const exists = existsRes.exists;
+  if (!existsRes || !existsRes.ok) {
+    errEl.textContent = (existsRes && existsRes.error) || 'Failed to check vault status. Please retry.';
+    return;
+  }
+  const exists = Boolean(existsRes.exists);
 
   const btn = document.getElementById('auth-submit');
   const spinner = document.getElementById('auth-spinner');
@@ -673,6 +725,10 @@ function escHtml(str) {
 function copyKey(id) {
   const entry = vaultData.entries.find(e => e.id === id);
   if (!entry) return;
+  if (!navigator.clipboard?.writeText) {
+    showToast('Clipboard is unavailable in this context.', 'error');
+    return;
+  }
   navigator.clipboard.writeText(entry.value).then(async () => {
     showToast('API key copied to clipboard', 'success');
     scheduleClipboardClear();
@@ -685,6 +741,8 @@ function copyKey(id) {
     }
     renderCategories();
     renderKeys();
+  }).catch(() => {
+    showToast('Failed to copy key to clipboard.', 'error');
   });
 }
 

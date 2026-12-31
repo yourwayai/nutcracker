@@ -5,6 +5,7 @@ Local HTTP server backend with AES-256-GCM encryption.
 """
 
 import base64
+import functools
 import http.server
 import json
 import os
@@ -49,6 +50,24 @@ MIN_PASSWORD_LEN = 8
 MAX_BODY_BYTES = 10 * 1024 * 1024
 EXPORT_FORMAT = 'nutcracker-encrypted-export'
 EXPORT_VERSION = 1
+# Kept in sync with the meta tag in src/renderer/index.html and
+# app.security.csp in src-tauri/tauri.conf.json.
+CSP_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+)
+STATIC_EXTENSIONS = {'.css', '.js', '.png', '.ico', '.svg', '.jpg', '.jpeg', '.webp'}
+
+# Serializes every read-modify-write flow on the vault so concurrent requests
+# (e.g. rapid favorite/copy updates) cannot overwrite each other.
+_VAULT_LOCK = threading.RLock()
+
+def _serialized(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _VAULT_LOCK:
+            return fn(*args, **kwargs)
+    return wrapper
 
 # ── Crypto ─────────────────────────────────────────────────────────────────────
 def derive_key(password: str, salt: bytes) -> bytes:
@@ -74,6 +93,7 @@ class ErrorCode:
     AUTH_FAILED = "AUTH_FAILED"
     VAULT_CORRUPTED = "VAULT_CORRUPTED"
     VAULT_NOT_FOUND = "VAULT_NOT_FOUND"
+    ALREADY_EXISTS = "ALREADY_EXISTS"
     INVALID_ARGUMENT = "INVALID_ARGUMENT"
     INTERNAL_ERROR = "INTERNAL_ERROR"
     UNKNOWN_ENDPOINT = "UNKNOWN_ENDPOINT"
@@ -86,15 +106,18 @@ def error_response(code: str, error: str) -> dict:
 def vault_exists() -> bool:
     return get_vault_file().exists()
 
-def _write_vault_bytes(blob: bytes):
-    v_dir = get_vault_dir()
+def _write_vault_bytes(blob: bytes, exclusive: bool = False):
+    # Create the directory and temp file next to the actual vault file so that
+    # setting NUTCRACKER_VAULT_FILE to another directory/partition still works
+    # (the final replace/link stays on the same filesystem).
     v_file = get_vault_file()
+    v_dir = v_file.parent
     v_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         v_dir.chmod(0o700)
     except OSError:
         pass
-    tmp_file = v_dir / f'vault.enc.tmp.{secrets.token_hex(4)}'
+    tmp_file = v_dir / f'.{v_file.name}.tmp.{secrets.token_hex(4)}'
     # Create the temp file with owner-only 0600 permissions from the start so
     # there is no window where another user could read the encrypted bytes.
     fd = os.open(str(tmp_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -103,7 +126,15 @@ def _write_vault_bytes(blob: bytes):
         with os.fdopen(fd, 'wb') as f:
             fd = None
             f.write(blob)
-        tmp_file.replace(v_file)
+            f.flush()
+            os.fsync(f.fileno())
+        if exclusive:
+            # Atomic create-if-absent: hard_link fails with FileExistsError if
+            # another process created the vault in the meantime.
+            os.link(str(tmp_file), str(v_file))
+            tmp_file.unlink()
+        else:
+            tmp_file.replace(v_file)
     except Exception:
         if fd is not None:
             os.close(fd)
@@ -113,21 +144,27 @@ def _write_vault_bytes(blob: bytes):
             pass
         raise
 
+@_serialized
 def create_vault(password: str) -> dict:
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
     if len(password) < MIN_PASSWORD_LEN:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password must be at least 8 characters.')
+    if vault_exists():
+        return error_response(ErrorCode.ALREADY_EXISTS, 'Vault already exists. Unlock it instead of creating a new one.')
     try:
         salt = secrets.token_bytes(SALT_BYTES)
         key  = derive_key(password, salt)
         payload = json.dumps({'entries': []})
         encrypted = encrypt(payload, key)
-        _write_vault_bytes(salt + encrypted)
+        _write_vault_bytes(salt + encrypted, exclusive=True)
         return {'ok': True}
+    except FileExistsError:
+        return error_response(ErrorCode.ALREADY_EXISTS, 'Vault already exists. Unlock it instead of creating a new one.')
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
 
+@_serialized
 def unlock_vault(password: str) -> dict:
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
@@ -155,9 +192,15 @@ def unlock_vault(password: str) -> dict:
     except Exception:
         return error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault payload: invalid JSON.')
 
+@_serialized
 def save_vault(password: str, data: dict) -> dict:
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
+    if not isinstance(data, dict) or not isinstance(data.get('entries'), list):
+        return error_response(
+            ErrorCode.INVALID_ARGUMENT,
+            'Vault data must be an object with an "entries" list.',
+        )
     if not vault_exists():
         return error_response(ErrorCode.VAULT_NOT_FOUND, 'Vault file not found.')
     try:
@@ -187,6 +230,7 @@ def save_vault(password: str, data: dict) -> dict:
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
 
+@_serialized
 def change_password(old_pw: str, new_pw: str) -> dict:
     if not old_pw or not new_pw:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Both old and new passwords are required.')
@@ -237,6 +281,7 @@ def build_encrypted_export(payload_text: str, passphrase: str) -> str:
     return json.dumps(envelope, indent=2)
 
 
+@_serialized
 def export_vault(password: str, export_path: str, encrypted: bool = False, passphrase: str = '') -> dict:
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
@@ -338,6 +383,8 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Cache-Control', 'no-store')
         origin = (self.headers.get('Origin') or '').strip().lower()
         if origin in self._allowed_origins():
             self.send_header('Access-Control-Allow-Origin', origin)
@@ -356,10 +403,17 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
             '.js':   'application/javascript; charset=utf-8',
             '.png':  'image/png',
             '.ico':  'image/x-icon',
+            '.svg':  'image/svg+xml',
+            '.jpg':  'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp',
         }.get(path.suffix, 'application/octet-stream')
         self.send_response(200)
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(content)))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        if path.suffix == '.html':
+            self.send_header('Content-Security-Policy', CSP_POLICY)
         self.end_headers()
         self.wfile.write(content)
 
@@ -385,7 +439,7 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
 
         if path == '' or path == 'index.html':
             self.send_static(STATIC_DIR / 'index.html')
-        elif path.endswith('.css') or path.endswith('.js'):
+        elif Path(path).suffix.lower() in STATIC_EXTENSIONS:
             target = self._resolve_static(path)
             if target is None:
                 self.send_error(404)
@@ -424,8 +478,11 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
         except Exception:
             self.send_json(error_response(ErrorCode.INVALID_ARGUMENT, 'Invalid JSON'), 400)
             return
+        if not isinstance(req, dict):
+            self.send_json(error_response(ErrorCode.INVALID_ARGUMENT, 'Request body must be a JSON object'), 400)
+            return
 
-        path = self.path
+        path = urllib.parse.urlparse(self.path).path
 
         if path == '/api/vault/exists':
             self.send_json({'ok': True, 'exists': vault_exists()})

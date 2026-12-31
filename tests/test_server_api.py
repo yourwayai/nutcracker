@@ -69,6 +69,16 @@ class TestServerAPI(unittest.TestCase):
         
         if not ready:
             cls.proc.terminate()
+            try:
+                cls.proc.wait(timeout=2)
+            except Exception:
+                cls.proc.kill()
+                cls.proc.wait(timeout=2)
+            if cls.proc.stdout:
+                cls.proc.stdout.close()
+            if cls.proc.stderr:
+                cls.proc.stderr.close()
+            shutil.rmtree(cls.temp_dir, ignore_errors=True)
             raise RuntimeError("Failed to start Nutcracker server for tests")
 
     @classmethod
@@ -78,6 +88,11 @@ class TestServerAPI(unittest.TestCase):
             cls.proc.wait(timeout=2)
         except Exception:
             cls.proc.kill()
+            cls.proc.wait(timeout=2)
+        if cls.proc.stdout:
+            cls.proc.stdout.close()
+        if cls.proc.stderr:
+            cls.proc.stderr.close()
         shutil.rmtree(cls.temp_dir, ignore_errors=True)
 
     def _post(self, path, payload):
@@ -267,6 +282,10 @@ class TestServerAPI(unittest.TestCase):
             # Terminate and inspect output
             proc.terminate()
             stdout, stderr = proc.communicate(timeout=2)
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
 
             self.assertIn("Headless environment detected", stdout)
             self.assertIn("without GUI", stdout)
@@ -328,19 +347,21 @@ class TestServerAPI(unittest.TestCase):
 
         # 4. VAULT_NOT_FOUND (via direct server function with isolated temp dir)
         from src.server import ErrorCode, unlock_vault
-        nonexistent_vault = Path(tempfile.mkdtemp()) / "missing_dir" / "missing_vault.enc"
-        with unittest.mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(nonexistent_vault)}):
-            res_not_found = unlock_vault("SomePassword123!")
-            self.assertFalse(res_not_found.get("ok"))
-            self.assertEqual(res_not_found.get("code"), ErrorCode.VAULT_NOT_FOUND)
+        with tempfile.TemporaryDirectory() as tmp:
+            nonexistent_vault = Path(tmp) / "missing_dir" / "missing_vault.enc"
+            with unittest.mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(nonexistent_vault)}):
+                res_not_found = unlock_vault("SomePassword123!")
+                self.assertFalse(res_not_found.get("ok"))
+                self.assertEqual(res_not_found.get("code"), ErrorCode.VAULT_NOT_FOUND)
 
         # 5. VAULT_CORRUPTED (via direct server function with truncated file)
-        corrupted_file = Path(tempfile.mkdtemp()) / "corrupted.enc"
-        corrupted_file.write_bytes(b"short bytes")
-        with unittest.mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(corrupted_file)}):
-            res_corrupted = unlock_vault("SomePassword123!")
-            self.assertFalse(res_corrupted.get("ok"))
-            self.assertEqual(res_corrupted.get("code"), ErrorCode.VAULT_CORRUPTED)
+        with tempfile.TemporaryDirectory() as tmp:
+            corrupted_file = Path(tmp) / "corrupted.enc"
+            corrupted_file.write_bytes(b"short bytes")
+            with unittest.mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(corrupted_file)}):
+                res_corrupted = unlock_vault("SomePassword123!")
+                self.assertFalse(res_corrupted.get("ok"))
+                self.assertEqual(res_corrupted.get("code"), ErrorCode.VAULT_CORRUPTED)
 
 
     def test_10_save_requires_valid_password_and_export_is_private(self):
@@ -503,6 +524,133 @@ class TestServerAPI(unittest.TestCase):
         })
         self.assertFalse(res_wrong.get("ok"))
         self.assertEqual(res_wrong.get("code"), "AUTH_FAILED")
+
+
+    def test_13_create_vault_refuses_to_overwrite(self):
+        res = self._post("/api/vault/create", {"password": "OverwriteAttempt123!"})
+        self.assertFalse(res.get("ok"))
+        self.assertEqual(res.get("code"), "ALREADY_EXISTS")
+
+        # Original password must still unlock and the data must be intact.
+        unlock = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        self.assertTrue(unlock.get("ok"))
+        self.assertEqual(len(unlock["data"]["entries"]), 2)
+
+        # The attempted new password must not have been applied.
+        res_new = self._post("/api/vault/unlock", {"password": "OverwriteAttempt123!"})
+        self.assertFalse(res_new.get("ok"))
+        self.assertEqual(res_new.get("code"), "AUTH_FAILED")
+
+    def test_14_static_images_served_with_security_headers(self):
+        with urllib.request.urlopen(f"{self.base_url}/app-cover.png", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/png")
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertGreater(len(resp.read()), 0)
+
+        # Path traversal attempts with a whitelisted suffix are still refused.
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"{self.base_url}/..%2f..%2fserver.png", timeout=5)
+        self.assertEqual(ctx.exception.code, 404)
+
+    def test_15_write_vault_supports_custom_directories(self):
+        from src.server import create_vault, unlock_vault
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = Path(tmp) / "other" / "nested"
+            vault_file = target_dir / "custom-vault.enc"
+            with unittest.mock.patch.dict(os.environ, {
+                "NUTCRACKER_VAULT_FILE": str(vault_file),
+                "NUTCRACKER_VAULT_DIR": str(Path(tmp) / "unused-dir"),
+            }):
+                res = create_vault("CrossDirPassword123!")
+                self.assertTrue(res.get("ok"), f"create failed: {res}")
+                self.assertTrue(vault_file.exists())
+                self.assertEqual(vault_file.stat().st_mode & 0o777, 0o600)
+
+                unlocked = unlock_vault("CrossDirPassword123!")
+                self.assertTrue(unlocked.get("ok"))
+
+                leftovers = [p.name for p in target_dir.iterdir() if ".tmp." in p.name]
+                self.assertEqual(leftovers, [])
+
+                again = create_vault("AnotherPassword123!")
+                self.assertEqual(again.get("code"), "ALREADY_EXISTS")
+
+    def test_16_api_validation_query_stripping_and_security_headers(self):
+        # save_vault rejects malformed data payloads.
+        for bad_data in ([], "nope", {"entries": "not-a-list"}, {"entries": {}}, {}):
+            res = self._post("/api/vault/save", {
+                "password": "NewSecretPassword888!",
+                "data": bad_data,
+            })
+            self.assertFalse(res.get("ok"), f"malformed data accepted: {bad_data!r}")
+            self.assertEqual(res.get("code"), "INVALID_ARGUMENT")
+
+        # Non-object JSON body is rejected with 400.
+        req = urllib.request.Request(
+            f"{self.base_url}/api/vault/exists",
+            data=b"[]",
+            headers={"Content-Type": "application/json"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 400)
+        body = json.loads(ctx.exception.read().decode("utf-8"))
+        self.assertEqual(body.get("code"), "INVALID_ARGUMENT")
+
+        # Query strings on POST endpoints are stripped before routing.
+        unlock = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        save_res = self._post("/api/vault/save?foo=bar&x=1", {
+            "password": "NewSecretPassword888!",
+            "data": unlock["data"],
+        })
+        self.assertTrue(save_res.get("ok"), f"save with query string failed: {save_res}")
+
+        # API responses carry no-store + nosniff.
+        with urllib.request.urlopen(f"{self.base_url}/api/status", timeout=5) as resp:
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+
+        # HTML responses carry a CSP header and nosniff.
+        with urllib.request.urlopen(f"{self.base_url}/", timeout=5) as resp:
+            csp = resp.headers.get("Content-Security-Policy") or ""
+            self.assertIn("default-src 'self'", csp)
+            self.assertIn("script-src 'self'", csp)
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+
+    def test_17_concurrent_saves_are_serialized(self):
+        import concurrent.futures
+
+        unlock = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        self.assertTrue(unlock.get("ok"))
+        base_entries = unlock["data"]["entries"]
+
+        def do_save(i):
+            payload = {
+                "entries": base_entries + [{"id": f"concurrent_{i}", "title": f"Concurrent {i}"}]
+            }
+            return self._post("/api/vault/save", {
+                "password": "NewSecretPassword888!",
+                "data": payload,
+            })
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(do_save, range(4)))
+        self.assertTrue(all(r.get("ok") for r in results), results)
+
+        final = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        self.assertTrue(final.get("ok"))
+        entries = final["data"]["entries"]
+        self.assertEqual(len(entries), len(base_entries) + 1)
+        self.assertTrue(any(str(e.get("id", "")).startswith("concurrent_") for e in entries))
+
+        # Restore the original payload for any later tests.
+        restore = self._post("/api/vault/save", {
+            "password": "NewSecretPassword888!",
+            "data": {"entries": base_entries},
+        })
+        self.assertTrue(restore.get("ok"))
 
 
 if __name__ == '__main__':

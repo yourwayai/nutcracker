@@ -29,7 +29,7 @@
           height="36"
         />
         <span class="brand-name">Nutcracker</span>
-        <span class="brand-badge">v0.2.0</span>
+        <span class="brand-badge">v0.4.0</span>
       </a>
 
       <nav class="primary-nav" aria-label="Primary">
@@ -75,7 +75,7 @@
             如同星鸦在荒野中藏匿数万颗种子并精准取回，Nutcracker 以 AES-256-GCM 本地加密金库与 ~30MB 原生桌面引擎，零云端依赖守护你的 OpenAI、Anthropic、Gemini、AWS 与 GitHub 凭据。
           </p>
           <div class="hero-cta">
-            <a href="#download" class="btn btn-primary" data-i18n="heroDownloadCta">下载 v0.2.0 桌面版</a>
+            <a href="#download" class="btn btn-primary" data-i18n="heroDownloadCta">下载 v0.4.0 桌面版</a>
             <a href="#quickstart" class="btn btn-outline" data-i18n="heroSourceCta">源码构建与文档</a>
           </div>
 
@@ -105,8 +105,8 @@
             alt="Nutcracker 星鸦守护神主视觉图：Local First. Security First."
             class="hero-banner"
             fetchpriority="high"
-            width="1672"
-            height="941"
+            width="1200"
+            height="675"
           />
           <figcaption class="visually-hidden" data-i18n="heroCaption">
             Nutcracker 官方宣传横幅，展示 Local First. Security First. 核心理念。
@@ -234,8 +234,8 @@
             src="assets/logo.png"
             alt="Nutcracker 吉祥物：戴礼帽的蓝羽星鸦怀抱带锁孔的金色橡果"
             class="mascot-img"
-            width="1536"
-            height="1024"
+            width="768"
+            height="512"
             loading="lazy"
           />
         </div>
@@ -257,7 +257,7 @@
               <span data-i18n="spec2Desc">金库文件写入临时文件并落盘后再原子替换，避免异常断电造成数据损坏。</span>
             </li>
             <li>
-              <strong data-i18n="spec3Title">22 项自动化测试 + 模糊与压测：</strong>
+              <strong data-i18n="spec3Title">49 项自动化测试（33 Python + 16 Rust）+ 模糊与压测：</strong>
               <span data-i18n="spec3Desc">覆盖单字节篡改拦截、UTF-8 边界、cargo-fuzz 畸形密文探测及 5,000+ 条密钥轮换压测。</span>
             </li>
             <li>
@@ -273,10 +273,10 @@
     <section id="download" class="section section-alt" aria-labelledby="download-heading">
       <div class="container">
         <div class="section-head">
-          <p class="section-kicker" data-i18n="downloadKicker">获取 v0.2.0</p>
+          <p class="section-kicker" data-i18n="downloadKicker">获取 v0.4.0</p>
           <h2 id="download-heading" data-i18n="downloadTitle">下载原生轻量安装包</h2>
           <p class="section-desc" data-i18n="downloadDesc">
-            所有安装包均直接托管于 GitHub Releases（v0.2.0），原生支持 macOS 与 Linux。
+            v0.4.0 以源码形式发布；预编译安装包仍由 GitHub Releases 提供（v0.2.0 为最后一个二进制版本），原生支持 macOS 与 Linux。
           </p>
         </div>
 
@@ -339,8 +339,8 @@
         </div>
 
         <p class="release-all">
-          <a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer" data-i18n="allReleasesLink">
-            在 GitHub Releases 查看 v0.2.0 完整发布说明与校验摘要 →
+          <a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.4.0" target="_blank" rel="noopener noreferrer" data-i18n="allReleasesLink">
+            在 GitHub Releases 查看 v0.4.0 完整发布说明 →
           </a>
         </p>
       </div>
@@ -491,7 +491,7 @@ cargo test --manifest-path src-tauri/Cargo.toml</code></pre>
       <nav aria-label="Footer">
         <ul>
           <li><a href="https://github.com/yourwayai/nutcracker" target="_blank" rel="noopener noreferrer">GitHub</a></li>
-          <li><a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer" data-i18n="footerRelease">v0.2.0 发布页</a></li>
+          <li><a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.4.0" target="_blank" rel="noopener noreferrer" data-i18n="footerRelease">v0.4.0 发布页</a></li>
           <li><a id="footer-docs-link" href="https://github.com/yourwayai/nutcracker/blob/main/README_CN.md" target="_blank" rel="noopener noreferrer" data-i18n="footerDocs">中文文档</a></li>
         </ul>
       </nav>

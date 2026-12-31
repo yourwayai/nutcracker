@@ -66,7 +66,7 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 
 ### 1. Prebuilt Packages (Direct Download)
 
-Pre-compiled lightweight installation packages are available:
+> **Note:** The latest source release is **v0.4.0**. Prebuilt installers are currently available from the v0.2.0 binary release (the most recent release with compiled packages); for v0.3+ features, run from source or build with Cargo below.
 
 - **macOS (Apple Silicon / arm64)**:
   - 📀 [Nutcracker-v0.2.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.2.0/Nutcracker-v0.2.0-arm64.dmg) (7.2 MB) — Drag into `Applications` to install.
@@ -125,15 +125,15 @@ python3 tests/run_all.py
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-**Key Test Coverage (28 Test Cases):**
+**Key Test Coverage (49 Test Cases: 33 Python + 16 Rust):**
 - **Zero-Pollution Test Isolation**: Tests run in an isolated temporary directory with dynamic ephemeral port allocation (`find_free_port()`), guaranteeing zero collision and zero impact on your production `~/.nutcracker/vault.enc`.
 - **Intelligent Headless Auto-Detection**: Validates CLI `--headless` flag and environment auto-detection across CI, non-TTY pipes, and headless servers without graphical displays.
-- **Standardized API Error Codes**: Structured `{ ok: false, code: "...", error: "..." }` responses aligned across Python and Rust (`AUTH_FAILED`, `VAULT_CORRUPTED`, `VAULT_NOT_FOUND`, `INVALID_ARGUMENT`).
+- **Standardized API Error Codes**: Structured `{ ok: false, code: "...", error: "..." }` responses aligned across Python and Rust (`AUTH_FAILED`, `VAULT_CORRUPTED`, `VAULT_NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_ARGUMENT`).
 - **Adaptive Cargo Toolchain Discovery**: Automatically locates `cargo` via `$CARGO_HOME/bin`, `PATH`, `~/.cargo/bin`, XDG data dirs, `asdf`/`mise` shims, Homebrew, and `/usr/local/bin`, with clear `rustup` install guidance when absent.
 - **Memory Zeroization, Fuzzing & Scale Stress Testing**: Rust native layer wipes master passwords, derived 32-byte keys, and plaintext buffers via `zeroize`; includes deterministic fuzz tests, a `cargo-fuzz` harness (`src-tauri/fuzz`), and 5,000+ entry vault rotation stress tests.
 - **Cryptographic Guarantees**: PBKDF2-HMAC-SHA256 (310,000 iterations), AES-256-GCM authenticated encryption, deterministic key derivation, and single-byte tampering detection.
 - **Dual-Runtime Interoperability**: Verifies 100% data compatibility between Python and Tauri Rust native backends.
-- **API Full Lifecycle**: Vault initialization, authentication, credential CRUD, master password migration, plain JSON export, and encrypted `.ncexport` export with passphrase verification.
+- **API Full Lifecycle**: Vault initialization (refusing to overwrite an existing vault), authentication, credential CRUD, master password migration, plain JSON export, and encrypted `.ncexport` export with passphrase verification; static assets, request validation, security headers, and serialized concurrent saves are covered too.
 - **Password Tools**: Node-based unit tests for the renderer strength estimator (weak/common/sequence penalties) and CSPRNG password generator.
 
 ---

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';" />
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nutcracker — API Key Manager</title>
   <link rel="stylesheet" href="style.css" />
@@ -55,6 +55,9 @@
       <button class="btn btn-primary btn-full" id="auth-submit">
         <span id="auth-btn-text">Unlock</span>
         <span class="spinner" id="auth-spinner" style="display:none"></span>
+      </button>
+      <button type="button" class="btn btn-ghost btn-full" id="btn-auth-retry" style="display:none">
+        Retry
       </button>
     </div>
   </div>

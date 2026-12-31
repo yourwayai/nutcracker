@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{
@@ -12,7 +13,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager,
 };
-use tauri_plugin_global_shortcut::ShortcutState;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use nutcracker::crypto::{
@@ -25,6 +26,15 @@ use zeroize::Zeroizing;
 const MIN_PASSWORD_LEN: usize = 8;
 const EXPORT_FORMAT: &str = "nutcracker-encrypted-export";
 const EXPORT_VERSION: u32 = 1;
+
+// Serializes every read-modify-write flow on the vault so concurrent Tauri
+// command invocations (e.g. rapid favorite/copy updates) cannot overwrite
+// each other's changes.
+static VAULT_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_vault() -> MutexGuard<'static, ()> {
+    VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn build_encrypted_export(payload: &str, passphrase: &str) -> Result<String, VaultError> {
     let mut salt = [0u8; SALT_BYTES];
@@ -63,7 +73,7 @@ fn get_vault_file_path() -> Result<PathBuf, VaultError> {
         .ok_or_else(|| VaultError::internal("Could not determine user home directory"))
 }
 
-fn write_vault_file_to(vault_path: &Path, blob: &[u8]) -> Result<(), VaultError> {
+fn write_vault_file_to(vault_path: &Path, blob: &[u8], exclusive: bool) -> Result<(), VaultError> {
     if let Some(parent) = vault_path.parent() {
         fs::create_dir_all(parent).map_err(|e| VaultError::internal(e.to_string()))?;
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
@@ -90,6 +100,26 @@ fn write_vault_file_to(vault_path: &Path, blob: &[u8]) -> Result<(), VaultError>
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
+    if exclusive {
+        // Atomic create-if-absent: hard_link fails with AlreadyExists if
+        // another process created the vault in the meantime.
+        match fs::hard_link(&tmp_path, vault_path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(VaultError::already_exists(
+                    "Vault already exists. Unlock it instead of creating a new one.",
+                ));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(VaultError::internal(e.to_string()));
+            }
+        }
+    }
     if let Err(e) = fs::rename(&tmp_path, vault_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(VaultError::internal(e.to_string()));
@@ -99,7 +129,7 @@ fn write_vault_file_to(vault_path: &Path, blob: &[u8]) -> Result<(), VaultError>
 
 fn write_vault_file(blob: &[u8]) -> Result<(), VaultError> {
     let vault_path = get_vault_file_path()?;
-    write_vault_file_to(&vault_path, blob)
+    write_vault_file_to(&vault_path, blob, false)
 }
 
 #[tauri::command]
@@ -109,6 +139,7 @@ fn vault_exists() -> bool {
 
 #[tauri::command]
 fn create_vault(password: String) -> Result<(), VaultError> {
+    let _guard = lock_vault();
     let password = Zeroizing::new(password);
     if password.is_empty() {
         return Err(VaultError::invalid_argument("Password required"));
@@ -116,6 +147,12 @@ fn create_vault(password: String) -> Result<(), VaultError> {
     if password.chars().count() < MIN_PASSWORD_LEN {
         return Err(VaultError::invalid_argument(
             "Password must be at least 8 characters.",
+        ));
+    }
+    let vault_path = get_vault_file_path()?;
+    if vault_path.exists() {
+        return Err(VaultError::already_exists(
+            "Vault already exists. Unlock it instead of creating a new one.",
         ));
     }
     let mut salt = [0u8; SALT_BYTES];
@@ -129,11 +166,12 @@ fn create_vault(password: String) -> Result<(), VaultError> {
     full_blob.extend_from_slice(&salt);
     full_blob.extend_from_slice(&encrypted);
 
-    write_vault_file(&full_blob)
+    write_vault_file_to(&vault_path, &full_blob, true)
 }
 
 #[tauri::command]
 fn unlock_vault(password: String) -> Result<Value, VaultError> {
+    let _guard = lock_vault();
     let password = Zeroizing::new(password);
     if password.is_empty() {
         return Err(VaultError::invalid_argument("Password required"));
@@ -157,6 +195,7 @@ fn unlock_vault(password: String) -> Result<Value, VaultError> {
 
 #[tauri::command]
 fn save_vault(password: String, data: Value) -> Result<(), VaultError> {
+    let _guard = lock_vault();
     let password = Zeroizing::new(password);
     if password.is_empty() {
         return Err(VaultError::invalid_argument("Password required"));
@@ -193,6 +232,7 @@ fn save_vault(password: String, data: Value) -> Result<(), VaultError> {
 
 #[tauri::command]
 fn change_password(old_password: String, new_password: String) -> Result<(), VaultError> {
+    let _guard = lock_vault();
     let old_password = Zeroizing::new(old_password);
     let new_password = Zeroizing::new(new_password);
     if old_password.is_empty() || new_password.is_empty() {
@@ -240,6 +280,7 @@ fn export_vault(
     encrypted: Option<bool>,
     passphrase: Option<String>,
 ) -> Result<(), VaultError> {
+    let _guard = lock_vault();
     let password = Zeroizing::new(password);
     let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
     let encrypted = encrypted.unwrap_or(false);
@@ -375,7 +416,14 @@ fn spawn_lock_monitor(app: AppHandle) {
             last_wall = wall_now;
             last_mono = mono_now;
 
-            let locked_now = is_screen_locked();
+            // Screen-lock polling spawns `ioreg`, so only pay for it while the
+            // window is actually visible; when hidden the renderer has already
+            // locked the vault. Sleep/wake detection keeps running always.
+            let window_visible = app
+                .get_webview_window("main")
+                .map(|w| w.is_visible().unwrap_or(false))
+                .unwrap_or(false);
+            let locked_now = window_visible && is_screen_locked();
             let screen_locked = locked_now && !was_locked;
             was_locked = locked_now;
 
@@ -456,8 +504,6 @@ fn main() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_shortcut(GLOBAL_HOTKEY)
-                .expect("failed to register global shortcut")
                 .with_handler(|app, _shortcut, event| {
                     if event.state == ShortcutState::Pressed {
                         toggle_main_window(app);
@@ -467,6 +513,15 @@ fn main() {
         )
         .setup(|app| {
             create_tray(app.handle())?;
+            // Register the hotkey at runtime so a conflict (or a platform such
+            // as Wayland that forbids global shortcuts) only logs a warning
+            // instead of aborting startup. The tray icon keeps working.
+            if let Err(e) = app.global_shortcut().register(GLOBAL_HOTKEY) {
+                eprintln!(
+                    "Warning: failed to register global shortcut {GLOBAL_HOTKEY}: {e}. \
+                     Use the tray icon to show/hide the window instead."
+                );
+            }
             spawn_lock_monitor(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 let close_window = window.clone();
@@ -567,7 +622,7 @@ mod tests {
         let mut blob1 = Vec::with_capacity(SALT_BYTES + enc1.len());
         blob1.extend_from_slice(&salt1);
         blob1.extend_from_slice(&enc1);
-        write_vault_file_to(&vault_path, &blob1).expect("Initial atomic write failed");
+        write_vault_file_to(&vault_path, &blob1, false).expect("Initial atomic write failed");
 
         // Verify POSIX 0600 permission and no leftover .tmp files
         let mode = fs::metadata(&vault_path).unwrap().permissions().mode() & 0o777;
@@ -586,7 +641,7 @@ mod tests {
         let mut blob2 = Vec::with_capacity(SALT_BYTES + enc2.len());
         blob2.extend_from_slice(&salt2);
         blob2.extend_from_slice(&enc2);
-        write_vault_file_to(&vault_path, &blob2).expect("Rotation atomic write failed");
+        write_vault_file_to(&vault_path, &blob2, false).expect("Rotation atomic write failed");
 
         // Ensure no temporary files remain in temp_dir
         let leftover_tmps: Vec<_> = fs::read_dir(&temp_dir)
@@ -632,6 +687,19 @@ mod tests {
         // create + unlock
         create_vault("CommandPass123!".to_string()).expect("create_vault failed");
         assert!(vault_exists());
+        // create_vault must never overwrite an existing vault
+        assert_eq!(
+            create_vault("AnotherPass456!".to_string())
+                .unwrap_err()
+                .code(),
+            "ALREADY_EXISTS"
+        );
+        assert_eq!(
+            unlock_vault("AnotherPass456!".to_string())
+                .unwrap_err()
+                .code(),
+            "AUTH_FAILED"
+        );
         assert_eq!(
             unlock_vault("WrongPass123!".to_string())
                 .unwrap_err()
@@ -842,6 +910,61 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(wrong_err.code(), "AUTH_FAILED");
+
+        match original_file {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
+        match original_dir {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_DIR", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_concurrent_saves_are_serialized() {
+        let _guard = lock_env();
+        let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("nutcracker_concurrent_{}", rand::random::<u32>()));
+        let vault_path = temp_dir.join("vault.enc");
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &vault_path);
+
+        create_vault("ConcurrentPass123!".to_string()).expect("create_vault failed");
+
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|i| {
+                    scope.spawn(move || {
+                        let data = serde_json::json!({
+                            "entries": [{
+                                "id": format!("concurrent_{}", i),
+                                "value": format!("sk-{}", i)
+                            }]
+                        });
+                        save_vault("ConcurrentPass123!".to_string(), data)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle
+                    .join()
+                    .expect("save thread panicked")
+                    .expect("concurrent save failed");
+            }
+        });
+
+        let final_data = unlock_vault("ConcurrentPass123!".to_string())
+            .expect("unlock after concurrent saves failed");
+        let entries = final_data["entries"].as_array().expect("entries array");
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("concurrent_"));
 
         match original_file {
             Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
