@@ -120,36 +120,135 @@ fn is_valid_env_key(key: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Parse one `.env` value starting at byte offset `start` in `text`.
+/// Mirrors `_parse_env_value` in src/server.py. Returns `(value, next_index)`;
+/// `value == None` marks an unterminated quoted value.
+fn parse_env_value(text: &str, start: usize, next_line: usize) -> (Option<String>, usize) {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut i = start;
+    while i < n && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    if i < n && (bytes[i] == b'"' || bytes[i] == b'\'') {
+        let quote = bytes[i];
+        i += 1;
+        let mut out = String::new();
+        let mut closed = false;
+        while i < n {
+            let ch = bytes[i];
+            if quote == b'"' && ch == b'\\' && i + 1 < n {
+                match bytes[i + 1] {
+                    b'n' => {
+                        out.push('\n');
+                        i += 2;
+                        continue;
+                    }
+                    b't' => {
+                        out.push('\t');
+                        i += 2;
+                        continue;
+                    }
+                    b'r' => {
+                        out.push('\r');
+                        i += 2;
+                        continue;
+                    }
+                    b'"' => {
+                        out.push('"');
+                        i += 2;
+                        continue;
+                    }
+                    b'\\' => {
+                        out.push('\\');
+                        i += 2;
+                        continue;
+                    }
+                    _ => {
+                        out.push('\\');
+                        i += 1;
+                        continue;
+                    }
+                }
+            }
+            if ch == quote {
+                closed = true;
+                i += 1;
+                break;
+            }
+            let c = text[i..].chars().next().unwrap();
+            out.push(c);
+            i += c.len_utf8();
+        }
+        if !closed {
+            return (None, next_line);
+        }
+        // Ignore trailing spaces and an optional comment after the closing quote.
+        let adv = text[i..].find('\n').map(|o| i + o + 1).unwrap_or(n);
+        return (Some(out), adv);
+    }
+    let line_end = text[i..].find('\n').map(|o| i + o).unwrap_or(n);
+    let mut raw = &text[i..line_end];
+    // Strip an inline comment only when '#' is preceded by whitespace, so
+    // tokens such as "abc#def" or base64 "a=b#c" stay intact.
+    let raw_bytes = raw.as_bytes();
+    for j in 1..raw_bytes.len() {
+        if raw_bytes[j] == b'#' && (raw_bytes[j - 1] == b' ' || raw_bytes[j - 1] == b'\t') {
+            raw = &raw[..j];
+            break;
+        }
+    }
+    let value = raw.trim_end_matches([' ', '\t', '\r']).to_string();
+    (Some(value), if line_end < n { line_end + 1 } else { n })
+}
+
 /// Parse `.env` text into raw entries; returns (entries, skipped_lines).
 pub fn parse_env_entries(text: &str) -> (Vec<Value>, usize) {
     let mut entries = Vec::new();
     let mut skipped = 0usize;
-    for raw_line in text.lines() {
-        let mut line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut pos = 0usize;
+    while pos < n {
+        let line_end = text[pos..].find('\n').map(|o| pos + o).unwrap_or(n);
+        let next_line = if line_end < n { line_end + 1 } else { n };
+        let line = &text[pos..line_end];
+        let line_start = pos;
+        pos = next_line;
+        let lb = line.as_bytes();
+        let mut cursor = 0usize;
+        while cursor < lb.len() && (lb[cursor] == b' ' || lb[cursor] == b'\t') {
+            cursor += 1;
+        }
+        if cursor >= lb.len() || lb[cursor] == b'#' {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("export ") {
-            line = rest.trim();
+        if line[cursor..].starts_with("export ") {
+            cursor += 7;
+            while cursor < lb.len() && (lb[cursor] == b' ' || lb[cursor] == b'\t') {
+                cursor += 1;
+            }
         }
-        let Some((key, value)) = line.split_once('=') else {
+        let Some(eq_rel) = line[cursor..].find('=') else {
             skipped += 1;
             continue;
         };
-        let key = key.trim();
-        let mut value = value.trim().to_string();
-        let quoted = value.len() >= 2
-            && (value.starts_with('"') && value.ends_with('"')
-                || value.starts_with('\'') && value.ends_with('\''));
-        if quoted {
-            value = value[1..value.len() - 1].to_string();
-        } else if let Some(idx) = value.find(" #") {
-            value = value[..idx].trim().to_string();
-        }
-        if key.is_empty() || value.is_empty() || !is_valid_env_key(key) {
+        let eq = cursor + eq_rel;
+        let key = line[cursor..eq].trim();
+        if key.is_empty() || !is_valid_env_key(key) {
             skipped += 1;
             continue;
         }
+        let (value, next_pos) = parse_env_value(text, line_start + eq + 1, next_line);
+        let Some(value) = value else {
+            skipped += 1;
+            continue;
+        };
+        if value.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        pos = next_pos;
         let (platform, category) = infer_platform_from_key(key);
         entries.push(json!({
             "id": new_entry_id(),
@@ -439,6 +538,42 @@ mod tests {
         assert_eq!(entries[3]["platform"], "Myapp");
         assert_eq!(entries[3]["category"], "Other");
         assert_eq!(entries[3]["value"], "s3cr3t");
+    }
+
+    #[test]
+    fn test_parse_env_quotes_comments_equals_and_multiline() {
+        // Mirrors test_parse_env_edge_cases in tests/test_import.py
+        let text = concat!(
+            "FOO=\"a#b\"\n",
+            "BAR=\"a#b\" # trailing comment\n",
+            "TOKEN=abc==\n",
+            "HASH=abc#def\n",
+            "UNQUOTED=value # comment\n",
+            "SINGLE='x # y'\n",
+            "OPENAI_MULTI=\"line1\nline2\"\n",
+            "ESC=\"line\\nnext \\\"quoted\\\"\"\n",
+            "BROKEN=\"unterminated\n",
+            "OPENAI_AFTER=still-parsed\n",
+        );
+        let (entries, skipped) = parse_env_entries(text);
+        let find = |label: &str| {
+            entries
+                .iter()
+                .find(|e| e["label"] == label)
+                .unwrap_or_else(|| panic!("missing entry {label}"))
+        };
+        assert_eq!(find("FOO")["value"], "a#b");
+        assert_eq!(find("BAR")["value"], "a#b");
+        assert_eq!(find("TOKEN")["value"], "abc==");
+        assert_eq!(find("HASH")["value"], "abc#def");
+        assert_eq!(find("UNQUOTED")["value"], "value");
+        assert_eq!(find("SINGLE")["value"], "x # y");
+        assert_eq!(find("OPENAI_MULTI")["value"], "line1\nline2");
+        assert_eq!(find("OPENAI_MULTI")["platform"], "OpenAI");
+        assert_eq!(find("ESC")["value"], "line\nnext \"quoted\"");
+        assert_eq!(find("OPENAI_AFTER")["value"], "still-parsed");
+        assert_eq!(skipped, 1);
+        assert_eq!(entries.len(), 9);
     }
 
     #[test]

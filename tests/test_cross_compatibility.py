@@ -191,6 +191,140 @@ class TestCrossCompatibility(unittest.TestCase):
         fresh = encrypt(plaintext, key)
         self.assertEqual(decrypt(fresh, key), plaintext)
 
+    def test_cross_runtime_legacy_migrate_and_import_loop(self):
+        """Real Python <-> Rust loop on actual vault/export files.
+
+        Python writes a legacy PBKDF2 vault, a .ncexport and a JSON export; the
+        Rust test `test_cross_runtime_bridge_with_python` migrates the vault,
+        imports both files (merge then replace) and writes an encrypted export;
+        Python then verifies the migrated vault, the .bak snapshot and the
+        Rust-generated .ncexport.
+        """
+        import json as _json
+
+        from src.server import (
+            SALT_BYTES,
+            VAULT_MAGIC,
+            _decrypt_export_envelope,
+            build_encrypted_export,
+            derive_key,
+            encrypt,
+            unlock_vault,
+        )
+
+        manifest_path = PROJECT_ROOT / "src-tauri" / "Cargo.toml"
+        if not manifest_path.exists():
+            self.skipTest("src-tauri/Cargo.toml not found")
+        cargo_cmd = discover_cargo_binary("cargo")
+        if not cargo_cmd:
+            print(f"\n{format_cargo_missing_guidance()}", file=sys.stderr)
+            self.skipTest("cargo binary not found")
+
+        password = "CrossRuntimePass123!"
+        with tempfile.TemporaryDirectory(prefix="nutcracker_xrust_") as tmp:
+            tmp_path = Path(tmp)
+            vault_file = tmp_path / "vault.enc"
+            salt = b"X" * SALT_BYTES
+            key = derive_key(password, salt)
+            legacy_payload = _json.dumps({"entries": [{
+                "id": "py-legacy",
+                "platform": "OpenAI",
+                "label": "Python Legacy",
+                "value": "sk-python-legacy",
+                "category": "AI",
+            }]})
+            legacy_bytes = salt + encrypt(legacy_payload, key)
+            vault_file.write_bytes(legacy_bytes)
+
+            ncexport_file = tmp_path / "python.ncexport"
+            ncexport_payload = _json.dumps({"entries": [{
+                "id": "py-export",
+                "platform": "Anthropic",
+                "label": "From Export",
+                "value": "sk-python-export",
+                "category": "AI",
+            }]})
+            ncexport_file.write_text(
+                build_encrypted_export(ncexport_payload, "ExportPass123!"),
+                encoding="utf-8",
+            )
+
+            json_file = tmp_path / "python.json"
+            json_file.write_text(
+                _json.dumps({"entries": [
+                    {
+                        "id": "j1",
+                        "platform": "GitHub",
+                        "label": "From JSON A",
+                        "value": "ghp_json_a",
+                        "category": "Dev",
+                    },
+                    {
+                        "id": "j2",
+                        "platform": "Stripe",
+                        "label": "From JSON B",
+                        "value": "sk_test_json_b",
+                        "category": "Payment",
+                    },
+                ]}),
+                encoding="utf-8",
+            )
+
+            rust_export = tmp_path / "rust.ncexport"
+            env = os.environ.copy()
+            cargo_bin_dir = str(Path(cargo_cmd).parent)
+            env["PATH"] = f"{cargo_bin_dir}{os.pathsep}{env.get('PATH', '')}"
+            env.update({
+                "NUTCRACKER_XRUST_VAULT": str(vault_file),
+                "NUTCRACKER_XRUST_NCEXPORT": str(ncexport_file),
+                "NUTCRACKER_XRUST_JSON": str(json_file),
+                "NUTCRACKER_XRUST_OUT_EXPORT": str(rust_export),
+                "NUTCRACKER_XRUST_PASSWORD": password,
+            })
+            res = subprocess.run(
+                [
+                    cargo_cmd,
+                    "test",
+                    "--manifest-path",
+                    str(manifest_path),
+                    "tests::test_cross_runtime_bridge_with_python",
+                    "--",
+                    "--exact",
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(
+                res.returncode,
+                0,
+                f"Rust bridge test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+            )
+            self.assertIn("1 passed", res.stdout)
+
+            # Vault was migrated to Argon2id by Rust; the .bak holds the
+            # snapshot taken before the replace-mode import (already v2).
+            self.assertEqual(vault_file.read_bytes()[:4], VAULT_MAGIC)
+            bak_bytes = Path(str(vault_file) + ".bak").read_bytes()
+            self.assertEqual(bak_bytes[:4], VAULT_MAGIC)
+            self.assertNotEqual(bak_bytes, vault_file.read_bytes())
+            with mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(vault_file)}):
+                unlocked = unlock_vault(password)
+            self.assertTrue(unlocked.get("ok"), unlocked)
+            self.assertEqual(unlocked.get("kdf"), "argon2id")
+            labels = [e["label"] for e in unlocked["data"]["entries"]]
+            self.assertEqual(labels, ["From JSON A", "From JSON B"])
+
+            # The .ncexport written by Rust is readable by Python.
+            envelope = _json.loads(rust_export.read_text(encoding="utf-8"))
+            self.assertEqual(envelope["format"], "nutcracker-encrypted-export")
+            data, err = _decrypt_export_envelope(envelope, password, "RustExportPass123!")
+            self.assertIsNone(err, err)
+            self.assertEqual(
+                [e["label"] for e in data["entries"]],
+                ["From JSON A", "From JSON B"],
+            )
+
     def test_rust_suite_execution(self):
         # Run cargo test in src-tauri
         manifest_path = PROJECT_ROOT / "src-tauri" / "Cargo.toml"

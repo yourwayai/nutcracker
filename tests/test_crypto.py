@@ -151,6 +151,29 @@ class TestCrypto(unittest.TestCase):
         with self.assertRaises(VaultFormatError):
             _parse_vault_bytes(bytes(bad_params))
 
+        # Crafted headers requesting excessive memory/CPU must be rejected
+        # before any key derivation is attempted.
+        def with_params(m_cost, t_cost, p_cost):
+            crafted = bytearray(blob)
+            crafted[8:12] = m_cost.to_bytes(4, "big")
+            crafted[12:16] = t_cost.to_bytes(4, "big")
+            crafted[16:20] = p_cost.to_bytes(4, "big")
+            return bytes(crafted)
+
+        for m_cost, t_cost, p_cost in (
+            (4 * 1024 * 1024, 2, 1),   # 4 GiB memory request
+            (0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF),
+            (19456, 100, 1),           # too many passes
+            (19456, 2, 64),            # too many lanes
+            (256 * 1024, 10, 1),       # exceeds combined work cap
+        ):
+            with self.assertRaises(VaultFormatError) as ctx:
+                _parse_vault_bytes(with_params(m_cost, t_cost, p_cost))
+            self.assertEqual(ctx.exception.code, "VAULT_CORRUPTED")
+        # Upper boundary within the cap still parses.
+        ok_parsed = _parse_vault_bytes(with_params(256 * 1024, 8, 4))
+        self.assertEqual(ok_parsed["m_cost"], 256 * 1024)
+
     def test_large_vault_5000_entries_stress(self):
         num_entries = 5500
         entries = [

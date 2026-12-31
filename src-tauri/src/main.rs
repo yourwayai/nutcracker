@@ -30,11 +30,46 @@ const EXPORT_VERSION: u32 = 1;
 
 // Serializes every read-modify-write flow on the vault so concurrent Tauri
 // command invocations (e.g. rapid favorite/copy updates) cannot overwrite
-// each other's changes.
+// each other's changes. A cross-process advisory lock (flock on
+// `<vault>.lock`) is taken at the same time so CLI tools and other processes
+// sharing the vault file are serialized as well.
 static VAULT_LOCK: Mutex<()> = Mutex::new(());
 
-fn lock_vault() -> MutexGuard<'static, ()> {
-    VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+struct VaultLockGuard {
+    _mutex: MutexGuard<'static, ()>,
+    _file: Option<fs::File>,
+}
+
+fn acquire_vault_file_lock() -> Option<fs::File> {
+    let vault_path = get_vault_file_path().ok()?;
+    let mut lock_name = vault_path.as_os_str().to_os_string();
+    lock_name.push(".lock");
+    let lock_path = PathBuf::from(lock_name);
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock_path)
+        .ok()?;
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    if file.lock().is_ok() {
+        Some(file)
+    } else {
+        None
+    }
+}
+
+fn lock_vault() -> VaultLockGuard {
+    let mutex = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = acquire_vault_file_lock();
+    VaultLockGuard {
+        _mutex: mutex,
+        _file: file,
+    }
 }
 
 fn build_encrypted_export(payload: &str, passphrase: &str) -> Result<String, VaultError> {
@@ -131,6 +166,19 @@ fn write_vault_file_to(vault_path: &Path, blob: &[u8], exclusive: bool) -> Resul
 fn write_vault_file(blob: &[u8]) -> Result<(), VaultError> {
     let vault_path = get_vault_file_path()?;
     write_vault_file_to(&vault_path, blob, false)
+}
+
+/// Best-effort 0600 snapshot of the current vault (`<vault>.bak`) taken before
+/// a destructive rewrite such as a password change, KDF migration or
+/// replace-mode import.
+fn backup_vault_file(vault_path: &Path) -> Result<(), VaultError> {
+    if !vault_path.exists() {
+        return Ok(());
+    }
+    let raw = fs::read(vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
+    let mut bak_name = vault_path.as_os_str().to_os_string();
+    bak_name.push(".bak");
+    write_vault_file_to(Path::new(&bak_name), &raw, false)
 }
 
 #[tauri::command]
@@ -239,6 +287,7 @@ fn change_password(old_password: String, new_password: String) -> Result<(), Vau
 
     // Changing the password always writes the latest Argon2id vault format.
     let full_blob = new_argon2_vault_blob(&new_password, &text)?;
+    backup_vault_file(&vault_path)?;
     write_vault_file(&full_blob)
 }
 
@@ -376,6 +425,9 @@ fn import_vault(
         serde_json::to_string(&current).map_err(|e| VaultError::internal(e.to_string()))?,
     );
     let encrypted = encrypt(&payload_json, &key)?;
+    if mode == "replace" {
+        backup_vault_file(&vault_path)?;
+    }
     write_vault_file(&reencode_vault(&parsed, &encrypted))?;
 
     Ok(serde_json::json!({
@@ -410,6 +462,7 @@ fn migrate_vault(password: String) -> Result<Value, VaultError> {
             .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
     );
     let full_blob = new_argon2_vault_blob(&password, &text)?;
+    backup_vault_file(&vault_path)?;
     write_vault_file(&full_blob)?;
     Ok(serde_json::json!({ "ok": true, "migrated": true, "kdf": "argon2id" }))
 }
@@ -569,6 +622,12 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
+    // Developer CLI: `nutcracker list|get|run ...` runs headlessly and exits
+    // before any GUI initialization.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = nutcracker::cli::maybe_run(&args) {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -1222,6 +1281,15 @@ mod tests {
         assert_eq!(&fs::read(&vault_path).unwrap()[..4], b"NCKV");
         assert_eq!(vault_kdf().unwrap(), "argon2id");
 
+        // A 0600 snapshot of the legacy vault is kept before the rewrite.
+        let bak_path = PathBuf::from(format!("{}.bak", vault_path.display()));
+        assert!(bak_path.exists());
+        assert_eq!(
+            fs::metadata(&bak_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read(&bak_path).unwrap(), legacy);
+
         let after = unlock_vault("LegacyPass123!".to_string()).expect("unlock after migration");
         assert_eq!(after["entries"][0]["value"], "sk-legacy");
         assert_eq!(
@@ -1259,6 +1327,72 @@ mod tests {
             None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
         }
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_cross_runtime_bridge_with_python() {
+        // Driven by tests/test_cross_compatibility.py; no-op in a normal cargo
+        // test run when the NUTCRACKER_XRUST_* fixture variables are unset.
+        let Ok(vault_path) = std::env::var("NUTCRACKER_XRUST_VAULT") else {
+            return;
+        };
+        let _guard = lock_env();
+        let export_path = std::env::var("NUTCRACKER_XRUST_NCEXPORT").unwrap();
+        let json_path = std::env::var("NUTCRACKER_XRUST_JSON").unwrap();
+        let out_export = std::env::var("NUTCRACKER_XRUST_OUT_EXPORT").unwrap();
+        let password = std::env::var("NUTCRACKER_XRUST_PASSWORD").unwrap();
+        let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &vault_path);
+
+        // 1. Python-written legacy PBKDF2 vault is recognized and migrated.
+        assert_eq!(vault_kdf().unwrap(), "pbkdf2-sha256");
+        let legacy_bytes = fs::read(&vault_path).unwrap();
+        let res = migrate_vault(password.clone()).expect("migrate python legacy vault");
+        assert_eq!(res["migrated"], true);
+        assert_eq!(&fs::read(&vault_path).unwrap()[..4], b"NCKV");
+        let bak = PathBuf::from(format!("{vault_path}.bak"));
+        assert_eq!(fs::read(&bak).unwrap(), legacy_bytes);
+        let unlocked = unlock_vault(password.clone()).expect("unlock migrated vault");
+        assert_eq!(unlocked["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(unlocked["entries"][0]["value"], "sk-python-legacy");
+
+        // 2. Python-generated .ncexport imports in merge mode.
+        let ncexport = fs::read_to_string(&export_path).unwrap();
+        let merged = import_vault(
+            password.clone(),
+            ncexport,
+            Some("merge".into()),
+            Some("ExportPass123!".into()),
+        )
+        .expect("import python ncexport");
+        assert_eq!(merged["imported"], 1);
+        assert_eq!(merged["total"], 2);
+        let unlocked = unlock_vault(password.clone()).unwrap();
+        assert_eq!(unlocked["entries"].as_array().unwrap().len(), 2);
+
+        // 3. Python JSON export replaces the vault content.
+        let json_payload = fs::read_to_string(&json_path).unwrap();
+        let replaced = import_vault(password.clone(), json_payload, Some("replace".into()), None)
+            .expect("import python json replace");
+        assert_eq!(replaced["imported"], 2);
+        let unlocked = unlock_vault(password.clone()).unwrap();
+        let entries = unlocked["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["label"], "From JSON A");
+
+        // 4. Rust writes an encrypted export for Python to verify.
+        export_vault(
+            password.clone(),
+            Some(out_export),
+            Some(true),
+            Some("RustExportPass123!".into()),
+        )
+        .expect("rust export");
+
+        match original_file {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
     }
 
     #[test]

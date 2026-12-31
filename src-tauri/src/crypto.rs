@@ -20,12 +20,16 @@ pub const V2_HEADER_LEN: usize = 52;
 pub const ARGON2_M_COST: u32 = 19_456; // KiB (19 MiB, OWASP minimum recommendation)
 pub const ARGON2_T_COST: u32 = 2;
 pub const ARGON2_P_COST: u32 = 1;
+/// Upper bounds protect against crafted/corrupted headers that would otherwise
+/// request gigabytes of memory or minutes of CPU before authentication.
 pub const ARGON2_M_MIN: u32 = 8 * 1024;
-pub const ARGON2_M_MAX: u32 = 4 * 1024 * 1024;
+pub const ARGON2_M_MAX: u32 = 256 * 1024; // 256 MiB
 pub const ARGON2_T_MIN: u32 = 1;
-pub const ARGON2_T_MAX: u32 = 20;
+pub const ARGON2_T_MAX: u32 = 10;
 pub const ARGON2_P_MIN: u32 = 1;
-pub const ARGON2_P_MAX: u32 = 16;
+pub const ARGON2_P_MAX: u32 = 4;
+/// Cap on `m_cost * t_cost` (KiB passes; default = 38,912).
+pub const ARGON2_MAX_WORK: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VaultError {
@@ -164,6 +168,7 @@ pub fn parse_vault(raw: &[u8]) -> Result<ParsedVault<'_>, VaultError> {
         if !(ARGON2_M_MIN..=ARGON2_M_MAX).contains(&m_cost)
             || !(ARGON2_T_MIN..=ARGON2_T_MAX).contains(&t_cost)
             || !(ARGON2_P_MIN..=ARGON2_P_MAX).contains(&p_cost)
+            || u64::from(m_cost) * u64::from(t_cost) > ARGON2_MAX_WORK
         {
             return Err(VaultError::corrupted("Unsupported Argon2id parameters."));
         }
@@ -531,6 +536,33 @@ mod tests {
             parse_vault(&bad_params).unwrap_err().code(),
             "VAULT_CORRUPTED"
         );
+
+        // Crafted headers requesting excessive memory/CPU must be rejected
+        // before any key derivation is attempted.
+        let with_params = |m_cost: u32, t_cost: u32, p_cost: u32| -> Vec<u8> {
+            let mut crafted = blob.clone();
+            crafted[8..12].copy_from_slice(&m_cost.to_be_bytes());
+            crafted[12..16].copy_from_slice(&t_cost.to_be_bytes());
+            crafted[16..20].copy_from_slice(&p_cost.to_be_bytes());
+            crafted
+        };
+        for (m_cost, t_cost, p_cost) in [
+            (4 * 1024 * 1024u32, 2u32, 1u32), // 4 GiB memory request
+            (u32::MAX, u32::MAX, u32::MAX),
+            (19_456, 100, 1),    // too many passes
+            (19_456, 2, 64),     // too many lanes
+            (256 * 1024, 10, 1), // exceeds combined work cap
+        ] {
+            assert_eq!(
+                parse_vault(&with_params(m_cost, t_cost, p_cost))
+                    .unwrap_err()
+                    .code(),
+                "VAULT_CORRUPTED"
+            );
+        }
+        // Upper boundary within the cap still parses.
+        let ok = with_params(256 * 1024, 8, 4);
+        assert_eq!(parse_vault(&ok).unwrap().m_cost, 256 * 1024);
     }
 
     #[test]

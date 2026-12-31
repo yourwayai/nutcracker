@@ -46,7 +46,7 @@
   - **AES-256-GCM** 认证对称加密，防篡改、防伪造。
   - **Argon2id** 密钥衍生（抗 GPU/ASIC 的内存硬算法，19 MiB / 2 轮），所有新建及改密后的金库默认使用；旧金库继续兼容 **PBKDF2-HMAC-SHA256**（310,000 次迭代），可正常解锁并在设置中一键平滑升级为 Argon2id（修改主密码时也会自动升级）。
   - 带版本号的金库文件头（`NCKV` v2，自描述 KDF 参数），Rust 原生内核与 Python 备用运行时格式完全一致。
-  - 采用 POSIX `0600` 专用安全文件权限与**原子替换写入**（Atomic Swap），防止断电或意外退出导致金库损坏。
+  - 采用 POSIX `0600` 专用安全文件权限与**原子替换写入**（Atomic Swap），防止断电或意外退出导致金库损坏；修改主密码、升级 KDF 或覆盖式导入前会自动保留一份 `vault.enc.bak` 快照（同样 `0600`）。
 - **现代化暗色交互界面**：
   - 预置平台分类与图标/品牌配色（OpenAI、Anthropic、AWS、GitHub、Stripe、Google、Groq 等），同时支持自定义分类；新增条目自动归类。
   - 支持按平台、标签、分类及备注进行实时模糊搜索；收藏置顶，并提供按最近使用排序的“最近使用”视图。
@@ -70,15 +70,17 @@
 
 ### 1. 预编译安装包直接下载
 
-最新版本（**v0.4.2**）的安装包由 GitHub Actions 在推送 `v*` tag 时自动构建并上传至 GitHub Releases：
+最新版本（**v0.5.0**）的安装包由 GitHub Actions 在推送 `v*` tag 时自动构建并上传至 GitHub Releases：
 
 - **macOS（Apple Silicon / arm64）**：
-  - 📀 [Nutcracker-v0.4.2-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.dmg) — 打开后直接拖动到 `Applications` 即可安装。
-  - 📦 [Nutcracker-v0.4.2-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.zip) — 免安装便携压缩包。
+  - 📀 [Nutcracker-v0.5.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.dmg) — 打开后直接拖动到 `Applications` 即可安装。
+  - 📦 [Nutcracker-v0.5.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.zip) — 免安装便携压缩包。
 - **Linux（x86_64）**：
-  - 🐧 [nutcracker_0.4.2_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/nutcracker_0.4.2_amd64.deb) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.4.2_amd64.deb`
-  - 📦 [Nutcracker-v0.4.2-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-linux-x86_64.tar.gz) — 通用 Linux 便携包，内含可执行文件、README 与 LICENSE。
-- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/SHA256SUMS.txt) — 所有发布文件的校验和。
+  - 🐧 [nutcracker_0.5.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/nutcracker_0.5.0_amd64.deb) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.5.0_amd64.deb`
+  - 📦 [Nutcracker-v0.5.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-linux-x86_64.tar.gz) — 通用 Linux 便携包，内含可执行文件、README 与 LICENSE。
+- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/SHA256SUMS.txt) — 所有发布文件的校验和。
+
+> **macOS Gatekeeper 提示**：当前发布包尚未进行代码签名与公证，首次打开可能提示“无法验证开发者”。请前往 **系统设置 → 隐私与安全性 → 仍要打开**，或执行 `xattr -dr com.apple.quarantine /Applications/Nutcracker.app` 后重新打开。下载后可用 `SHA256SUMS.txt` 校验文件完整性。
 
 ### 2. 源码构建与运行
 
@@ -119,11 +121,35 @@ Nutcracker 原生支持通过环境变量与 CLI 参数灵活定制存储路径�
 
 上述配置在 **Tauri v2 Rust 原生内核**与 **Python 本地服务** 间均保持一致支持。
 
+### 5. 开发者 CLI（v0.5）
+
+原生可执行文件同时提供无界面的命令行模式（在初始化 GUI 之前即退出）：
+
+```bash
+# 列出密钥（永远不会输出密钥值）
+nutcracker list
+nutcracker list --platform OpenAI --json
+
+# 输出单条密钥的值（可用平台、标签或 id 查询；多条匹配时用 --label 缩小范围）
+nutcracker get GitHub
+nutcracker get OpenAI --label prod
+
+# 运行命令并按需注入环境变量（全程不落盘 .env 文件）
+NUTCRACKER_MASTER_PASSWORD=... nutcracker run --platform openai -- python app.py
+
+# 也可以通过标准输入传入主密码
+printf '%s' "$PW" | nutcracker list --password-stdin
+```
+
+- **环境变量命名**：标签本身是合法环境变量名（例如从 `.env` 导入的 `OPENAI_API_KEY`）时原样使用；否则自动生成 `PLATFORM_LABEL`（如 `GITHUB_PROD_TOKEN`），冲突时追加 `_2`、`_3` 后缀。
+- **退出码**：`0` 成功，`1` 运行时/认证错误，`2` 用法错误，`3` 无匹配，`4` 匹配到多条（候选列表输出到 stderr）。
+- **跨进程锁**：所有金库操作都会对 `vault.enc.lock` 加 `flock` 建议锁（CLI 读取用共享锁，桌面端/Python 写入用排他锁），桌面端、Python 服务与 CLI 可安全共享同一金库。
+
 ---
 
 ## 🧪 自动化测试与质量保障
 
-Nutcracker 包含覆盖 62 个测试用例（39 项 Python + 23 项 Rust）的全流程自动化回归套件，严格保证金融级加密安全、API 契约以及双运行时数据零锁死互通：
+Nutcracker 包含覆盖 72 个测试用例（44 项 Python + 28 项 Rust）的全流程自动化回归套件，严格保证金融级加密安全、API 契约以及双运行时数据零锁死互通：
 
 ```bash
 # 执行完整统一测试套件（Python + Rust + 服务端 API）
@@ -131,6 +157,10 @@ python3 tests/run_all.py
 
 # 或直接运行 Rust 原生单元测试
 cargo test --manifest-path src-tauri/Cargo.toml
+
+# 浏览器端到端冒烟测试（Playwright + 无头 Chromium）
+python3 -m pip install playwright && python3 -m playwright install chromium
+python3 tests/e2e_smoke.py
 ```
 
 **测试核心覆盖点：**
@@ -144,6 +174,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - **金库完整生命周期**：金库创建（拒绝覆盖已有金库）、解锁失败拦截、凭证增删查改、主密码平滑轮换、明文导出与加密 `.ncexport` 导出（含导出口令校验）；同时覆盖静态资源服务、入参校验、安全响应头与并发保存串行化。
 - **导入与 KDF 迁移**：`.ncexport` / Nutcracker JSON / `.env` 导入（平台前缀推断、合并去重、覆盖替换、非法输入拒绝）以及旧 PBKDF2 金库解锁与一键升级 Argon2id，双运行时均有覆盖。
 - **密码工具单测**：通过 Node 校验前端密码强度评估（弱口令/常见词/序列惩罚）与密码学安全随机密码生成器。
+- **Playwright 端到端冒烟测试**（`tests/e2e_smoke.py`）：在真实浏览器中覆盖创建金库、错误密码拦截、密钥新增/编辑/复制/收藏/搜索、批量删除、导出与导入（JSON、`.ncexport`、`.env`，合并与覆盖模式）、锁定按钮与快捷键、空闲自动锁定，以及旧 PBKDF2 金库一键升级 Argon2id 的完整流程。
 
 ---
 

@@ -846,6 +846,7 @@ class TestServerAPI(unittest.TestCase):
                 "category": "AI",
             }]})
             legacy_file.write_bytes(salt + encrypt(payload, key))
+            legacy_bytes = legacy_file.read_bytes()
 
             with unittest.mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(legacy_file)}):
                 unlocked = unlock_vault("LegacyPassword123!")
@@ -864,6 +865,13 @@ class TestServerAPI(unittest.TestCase):
                 self.assertTrue(migrated.get("migrated"))
                 self.assertEqual(migrated.get("kdf"), "argon2id")
                 self.assertEqual(legacy_file.read_bytes()[:4], VAULT_MAGIC)
+
+                # A 0600 snapshot of the legacy vault is kept before the rewrite.
+                bak_file = Path(str(legacy_file) + ".bak")
+                self.assertTrue(bak_file.exists())
+                self.assertEqual(os.stat(bak_file).st_mode & 0o777, 0o600)
+                self.assertNotEqual(bak_file.read_bytes()[:4], VAULT_MAGIC)
+                self.assertEqual(bak_file.read_bytes(), legacy_bytes)
 
                 # Data survives migration and the same password still unlocks.
                 after = unlock_vault("LegacyPassword123!")
@@ -891,6 +899,72 @@ class TestServerAPI(unittest.TestCase):
         })
         self.assertTrue(res_change.get("ok"))
         self.assertEqual(self.vault_file.read_bytes()[:4], VAULT_MAGIC)
+        pw_bak = self.vault_file.with_name(self.vault_file.name + ".bak")
+        self.assertTrue(pw_bak.exists())
+        self.assertEqual(os.stat(pw_bak).st_mode & 0o777, 0o600)
+        self.assertNotEqual(pw_bak.read_bytes(), self.vault_file.read_bytes())
+
+    def test_22_cross_process_file_lock_serializes_vault_access(self):
+        import fcntl
+        import threading
+
+        lock_path = self.vault_file.with_name(self.vault_file.name + ".lock")
+        self.assertTrue(lock_path.exists(), "vault.lock should exist after vault operations")
+        self.assertEqual(os.stat(lock_path).st_mode & 0o777, 0o600)
+
+        # Read current vault data before holding the external lock.
+        unlocked = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        self.assertTrue(unlocked.get("ok"), unlocked)
+
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import fcntl, sys\n"
+                "f = open(sys.argv[1], 'r+')\n"
+                "fcntl.flock(f, fcntl.LOCK_EX)\n"
+                "print('locked', flush=True)\n"
+                "sys.stdin.read()\n",
+                str(lock_path),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            res_box = {}
+
+            def do_save():
+                res_box["res"] = self._post(
+                    "/api/vault/save",
+                    {"password": "NewSecretPassword888!", "data": unlocked["data"]},
+                )
+
+            worker = threading.Thread(target=do_save)
+            worker.start()
+            time.sleep(0.6)
+            self.assertTrue(
+                worker.is_alive(),
+                "save must block while another process holds the vault.lock flock",
+            )
+            holder.stdin.close()
+            holder.wait(timeout=5)
+            worker.join(timeout=10)
+            self.assertFalse(worker.is_alive())
+            self.assertTrue(res_box["res"].get("ok"), res_box)
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+                holder.wait(timeout=3)
+            if holder.stdin:
+                holder.stdin.close()
+            if holder.stdout:
+                holder.stdout.close()
+        # Ensure the lock is not left held after the external process exits.
+        with open(lock_path, "r+") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 if __name__ == '__main__':

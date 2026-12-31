@@ -5,6 +5,7 @@ Local HTTP server backend with AES-256-GCM encryption.
 """
 
 import base64
+import contextlib
 import functools
 import http.server
 import json
@@ -19,6 +20,11 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None
 
 try:
     from cryptography.hazmat.primitives import hashes
@@ -69,9 +75,12 @@ V2_HEADER_LEN = 52
 ARGON2_M_COST = 19_456  # KiB (19 MiB, OWASP minimum recommendation)
 ARGON2_T_COST = 2
 ARGON2_P_COST = 1
-ARGON2_M_MIN, ARGON2_M_MAX = 8 * 1024, 4 * 1024 * 1024
-ARGON2_T_MIN, ARGON2_T_MAX = 1, 20
-ARGON2_P_MIN, ARGON2_P_MAX = 1, 16
+# Upper bounds protect against crafted/corrupted headers that would otherwise
+# request gigabytes of memory or minutes of CPU before authentication.
+ARGON2_M_MIN, ARGON2_M_MAX = 8 * 1024, 256 * 1024  # 8 MiB .. 256 MiB
+ARGON2_T_MIN, ARGON2_T_MAX = 1, 10
+ARGON2_P_MIN, ARGON2_P_MAX = 1, 4
+ARGON2_MAX_WORK = 2 * 1024 * 1024  # m_cost * t_cost cap (KiB passes; default = 38,912)
 # Kept in sync with the meta tag in src/renderer/index.html and
 # app.security.csp in src-tauri/tauri.conf.json.
 CSP_POLICY = (
@@ -84,10 +93,54 @@ STATIC_EXTENSIONS = {'.css', '.js', '.png', '.ico', '.svg', '.jpg', '.jpeg', '.w
 # (e.g. rapid favorite/copy updates) cannot overwrite each other.
 _VAULT_LOCK = threading.RLock()
 
+
+def vault_lock_file() -> Path:
+    """Path of the cross-process lock file guarding the vault (mirrors cli.rs)."""
+    v_file = get_vault_file()
+    return v_file.with_name(v_file.name + '.lock')
+
+
+@contextlib.contextmanager
+def _vault_file_lock():
+    """Cross-process advisory lock (flock) on `<vault>.lock`.
+
+    Serializes vault access between the desktop app and CLI tools (and any
+    other process using the same vault file). Degrades to a no-op if the lock
+    file cannot be created or flock is unavailable.
+    """
+    fd = None
+    try:
+        lock_path = vault_lock_file()
+        lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+    except Exception:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+
 def _serialized(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        with _VAULT_LOCK:
+        with _VAULT_LOCK, _vault_file_lock():
             return fn(*args, **kwargs)
     return wrapper
 
@@ -141,7 +194,8 @@ def _parse_vault_bytes(raw: bytes) -> dict:
         if version != VAULT_FORMAT_V2 or kdf_id != KDF_ARGON2ID:
             raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Unsupported vault format or KDF.')
         if not (ARGON2_M_MIN <= m_cost <= ARGON2_M_MAX) or not (ARGON2_T_MIN <= t_cost <= ARGON2_T_MAX) \
-                or not (ARGON2_P_MIN <= p_cost <= ARGON2_P_MAX):
+                or not (ARGON2_P_MIN <= p_cost <= ARGON2_P_MAX) \
+                or m_cost * t_cost > ARGON2_MAX_WORK:
             raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Unsupported Argon2id parameters.')
         return {
             'version': 2,
@@ -220,11 +274,11 @@ def error_response(code: str, error: str) -> dict:
 def vault_exists() -> bool:
     return get_vault_file().exists()
 
-def _write_vault_bytes(blob: bytes, exclusive: bool = False):
+def _write_vault_bytes(blob: bytes, exclusive: bool = False, target=None):
     # Create the directory and temp file next to the actual vault file so that
     # setting NUTCRACKER_VAULT_FILE to another directory/partition still works
     # (the final replace/link stays on the same filesystem).
-    v_file = get_vault_file()
+    v_file = target if target is not None else get_vault_file()
     v_dir = v_file.parent
     v_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
@@ -257,6 +311,20 @@ def _write_vault_bytes(blob: bytes, exclusive: bool = False):
         except OSError:
             pass
         raise
+
+
+def _backup_vault_file():
+    """Best-effort 0600 snapshot of the current vault before a destructive
+    rewrite (password change, KDF migration, replace-mode import)."""
+    v_file = get_vault_file()
+    try:
+        if not v_file.exists():
+            return
+        raw = v_file.read_bytes()
+        _write_vault_bytes(raw, target=v_file.with_name(v_file.name + '.bak'))
+    except Exception:
+        pass
+
 
 @_serialized
 def create_vault(password: str) -> dict:
@@ -381,6 +449,7 @@ def change_password(old_pw: str, new_pw: str) -> dict:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong current password.')
     try:
         # Changing the password always writes the latest Argon2id vault format.
+        _backup_vault_file()
         _write_vault_bytes(_new_argon2_vault_blob(new_pw, text))
         return {'ok': True}
     except Exception as e:
@@ -407,6 +476,7 @@ def migrate_vault(password: str) -> dict:
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
     try:
+        _backup_vault_file()
         _write_vault_bytes(_new_argon2_vault_blob(password, text))
         return {'ok': True, 'migrated': True, 'kdf': 'argon2id'}
     except Exception as e:
@@ -577,30 +647,92 @@ def _normalize_import_entry(raw):
     return entry
 
 
+def _parse_env_value(text: str, start: int, next_line: int):
+    """Parse one .env value starting at ``start``.
+
+    Supports single/double quoted values (including multi-line values and
+    common backslash escapes inside double quotes), unquoted values with
+    inline `` # comment`` stripping, and values containing ``=`` or ``#``.
+    Returns ``(value, next_index, ok)``.
+    """
+    n = len(text)
+    i = start
+    while i < n and text[i] in (' ', '\t'):
+        i += 1
+    if i < n and text[i] in ('"', "'"):
+        quote = text[i]
+        i += 1
+        out = []
+        closed = False
+        while i < n:
+            ch = text[i]
+            if quote == '"' and ch == '\\' and i + 1 < n:
+                nxt = text[i + 1]
+                if nxt in ('n', 't', 'r', '"', '\\'):
+                    out.append({'n': '\n', 't': '\t', 'r': '\r', '"': '"', '\\': '\\'}[nxt])
+                    i += 2
+                    continue
+                out.append('\\')
+                i += 1
+                continue
+            if ch == quote:
+                closed = True
+                i += 1
+                break
+            out.append(ch)
+            i += 1
+        if not closed:
+            return None, next_line, False
+        # Ignore trailing spaces and an optional comment after the closing quote.
+        newline = text.find('\n', i)
+        return ''.join(out), (n if newline == -1 else newline + 1), True
+    newline = text.find('\n', i)
+    end = n if newline == -1 else newline
+    raw = text[i:end]
+    # Strip an inline comment only when '#' is preceded by whitespace, so
+    # tokens such as "abc#def" or base64 "a=b#c" stay intact.
+    for idx in range(1, len(raw)):
+        if raw[idx] == '#' and raw[idx - 1] in (' ', '\t'):
+            raw = raw[:idx]
+            break
+    return raw.rstrip(' \t\r'), (n if newline == -1 else newline + 1), True
+
+
 def parse_env_entries(text: str):
     """Parse .env text into vault entries; returns (entries, skipped_lines)."""
     entries = []
     skipped = 0
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith('#'):
+    pos = 0
+    n = len(text)
+    while pos < n:
+        newline = text.find('\n', pos)
+        line_end = n if newline == -1 else newline
+        next_line = n if newline == -1 else newline + 1
+        line = text[pos:line_end]
+        line_start = pos
+        pos = next_line
+        cursor = 0
+        while cursor < len(line) and line[cursor] in (' ', '\t'):
+            cursor += 1
+        if cursor >= len(line) or line[cursor] == '#':
             continue
-        if line.startswith('export '):
-            line = line[7:].strip()
-        if '=' not in line:
+        if line.startswith('export ', cursor):
+            cursor += 7
+            while cursor < len(line) and line[cursor] in (' ', '\t'):
+                cursor += 1
+        eq = line.find('=', cursor)
+        if eq == -1:
             skipped += 1
             continue
-        key, _, value = line.partition('=')
-        key = key.strip()
-        value = value.strip()
-        quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'")
-        if quoted:
-            value = value[1:-1]
-        elif ' #' in value:
-            value = value.split(' #', 1)[0].strip()
-        if not key or not value or not ENV_KEY_RE.match(key):
+        key = line[cursor:eq].strip()
+        if not key or not ENV_KEY_RE.match(key):
             skipped += 1
             continue
+        value, next_pos, ok = _parse_env_value(text, line_start + eq + 1, next_line)
+        if not ok or not value:
+            skipped += 1
+            continue
+        pos = next_pos
         platform, category = _infer_platform_from_key(key)
         entries.append({
             'id': _new_entry_id(),
@@ -747,6 +879,8 @@ def import_vault(password: str, payload_text: str, mode: str = 'merge', passphra
     new_data['entries'] = result_entries
     try:
         new_text = json.dumps(new_data)
+        if mode == 'replace':
+            _backup_vault_file()
         _write_vault_bytes(_encode_vault(parsed, encrypt(new_text, key)))
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))

@@ -44,7 +44,7 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
   - **AES-256-GCM** authenticated symmetric encryption.
   - **Argon2id** key derivation (memory-hard, 19 MiB / 2 passes) for all new and changed vaults, with **PBKDF2-HMAC-SHA256** (310,000 iterations) kept for legacy vaults. Legacy vaults unlock normally and can be upgraded to Argon2id in one click from Settings (changing the master password also upgrades automatically).
   - Versioned vault header (`NCKV` v2) with self-describing KDF parameters; identical format in the Rust core and Python fallback.
-  - POSIX `0600` strict file permissions and atomic write/swap to eliminate vault corruption risks.
+  - POSIX `0600` strict file permissions and atomic write/swap to eliminate vault corruption risks; a `vault.enc.bak` snapshot (also `0600`) is kept before password changes, KDF upgrades and replace-mode imports.
 - **Modern Dark UI**:
   - Preset platform categories with icons and brand colors (OpenAI, Anthropic, AWS, GitHub, Stripe, Google, Groq, and more) plus custom categories; new entries are auto-categorized.
   - Instant fuzzy search across platform, label, category, and notes; favorites pinned to the top and a Recently Used view sorted by last use.
@@ -68,15 +68,17 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 
 ### 1. Prebuilt Packages (Direct Download)
 
-Installers for the latest release (**v0.4.2**) are built automatically by GitHub Actions on every `v*` tag and attached to GitHub Releases:
+Installers for the latest release (**v0.5.0**) are built automatically by GitHub Actions on every `v*` tag and attached to GitHub Releases:
 
 - **macOS (Apple Silicon / arm64)**:
-  - 📀 [Nutcracker-v0.4.2-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.dmg) — Drag into `Applications` to install.
-  - 📦 [Nutcracker-v0.4.2-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.zip) — Portable archive.
+  - 📀 [Nutcracker-v0.5.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.dmg) — Drag into `Applications` to install.
+  - 📦 [Nutcracker-v0.5.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.zip) — Portable archive.
 - **Linux (x86_64)**:
-  - 🐧 [nutcracker_0.4.2_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/nutcracker_0.4.2_amd64.deb) — `sudo dpkg -i nutcracker_0.4.2_amd64.deb`
-  - 📦 [Nutcracker-v0.4.2-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-linux-x86_64.tar.gz) — Portable binary with README and LICENSE.
-- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/SHA256SUMS.txt) — Checksums for all release assets.
+  - 🐧 [nutcracker_0.5.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/nutcracker_0.5.0_amd64.deb) — `sudo dpkg -i nutcracker_0.5.0_amd64.deb`
+  - 📦 [Nutcracker-v0.5.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-linux-x86_64.tar.gz) — Portable binary with README and LICENSE.
+- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/SHA256SUMS.txt) — Checksums for all release assets.
+
+> **macOS Gatekeeper note**: release builds are not yet code-signed/notarized, so the first launch may show "Apple cannot check it for malicious software". Open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/Nutcracker.app`, then launch again. You can verify downloads against `SHA256SUMS.txt`.
 
 ### 2. Run from Source
 
@@ -116,6 +118,30 @@ Nutcracker supports environment variables and CLI arguments for custom vault sto
 
 All configuration variables are consistently supported across the **Tauri v2 Rust native core** and the **Python server**.
 
+### 5. Developer CLI (v0.5)
+
+The native binary also runs headlessly as a CLI (it exits before any GUI is created):
+
+```bash
+# List keys (never prints secret values)
+nutcracker list
+nutcracker list --platform OpenAI --json
+
+# Print one key's value (platform, label or id; use --label to disambiguate)
+nutcracker get GitHub
+nutcracker get OpenAI --label prod
+
+# Run a command with matching keys injected as environment variables (nothing is written to disk)
+NUTCRACKER_MASTER_PASSWORD=... nutcracker run --platform openai -- python app.py
+
+# The password can also be piped on stdin
+printf '%s' "$PW" | nutcracker list --password-stdin
+```
+
+- **Environment variable names**: a label that is already a valid env key (e.g. `OPENAI_API_KEY` from a `.env` import) is used verbatim; otherwise `PLATFORM_LABEL` is generated (e.g. `GITHUB_PROD_TOKEN`), with `_2`, `_3` suffixes on collisions.
+- **Exit codes**: `0` success, `1` runtime/auth error, `2` usage error, `3` no match, `4` ambiguous match (candidates are printed to stderr).
+- **Cross-process locking**: every vault operation takes an advisory `flock` on `vault.enc.lock` (shared for CLI reads, exclusive for desktop/Python writes), so the desktop app, the Python server and the CLI can safely share one vault.
+
 ---
 
 ## 🧪 Testing & Verification
@@ -128,9 +154,13 @@ python3 tests/run_all.py
 
 # Or run Rust native tests directly
 cargo test --manifest-path src-tauri/Cargo.toml
+
+# Browser end-to-end smoke tests (Playwright + headless Chromium)
+python3 -m pip install playwright && python3 -m playwright install chromium
+python3 tests/e2e_smoke.py
 ```
 
-**Key Test Coverage (62 Test Cases: 39 Python + 23 Rust):**
+**Key Test Coverage (72 Test Cases: 44 Python + 28 Rust):**
 - **Zero-Pollution Test Isolation**: Tests run in an isolated temporary directory with dynamic ephemeral port allocation (`find_free_port()`), guaranteeing zero collision and zero impact on your production `~/.nutcracker/vault.enc`.
 - **Intelligent Headless Auto-Detection**: Validates CLI `--headless` flag and environment auto-detection across CI, non-TTY pipes, and headless servers without graphical displays.
 - **Standardized API Error Codes**: Structured `{ ok: false, code: "...", error: "..." }` responses aligned across Python and Rust (`AUTH_FAILED`, `VAULT_CORRUPTED`, `VAULT_NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_ARGUMENT`).
@@ -141,6 +171,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - **API Full Lifecycle**: Vault initialization (refusing to overwrite an existing vault), authentication, credential CRUD, master password migration, plain JSON export, and encrypted `.ncexport` export with passphrase verification; static assets, request validation, security headers, and serialized concurrent saves are covered too.
 - **Import & KDF Migration**: `.ncexport` / Nutcracker JSON / `.env` import (platform inference, dedupe merge, replace mode, invalid input rejection) and legacy PBKDF2 vault unlock + one-click Argon2id migration are tested on both runtimes.
 - **Password Tools**: Node-based unit tests for the renderer strength estimator (weak/common/sequence penalties) and CSPRNG password generator.
+- **Playwright E2E Smoke Tests** (`tests/e2e_smoke.py`): real-browser coverage of vault creation, wrong-password rejection, key add/edit/copy/favorite/search, bulk delete, export/import (JSON, `.ncexport`, `.env`, merge + replace), lock button and shortcuts, idle auto-lock, and the legacy PBKDF2 → Argon2id one-click upgrade flow.
 
 ---
 
