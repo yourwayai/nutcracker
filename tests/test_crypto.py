@@ -95,6 +95,62 @@ class TestCrypto(unittest.TestCase):
             with self.assertRaises(Exception):
                 decrypt(bytes(mutated), key)
 
+    def test_argon2id_fixed_vector(self):
+        from src.server import derive_key_argon2
+
+        salt = b"\x55" * SALT_BYTES
+        key = derive_key_argon2("CrossPlatformPassword2026!", salt)
+        # Shared with test_argon2id_fixed_vector in src-tauri/src/crypto.rs
+        self.assertEqual(
+            key.hex(),
+            "284429ccb6fafccef2b6d42227dd3bfe67804ff9155d17005d3e3499d08e0131",
+        )
+        self.assertNotEqual(key, derive_key_argon2("another-password", salt))
+        self.assertNotEqual(key, derive_key_argon2("CrossPlatformPassword2026!", b"\x66" * SALT_BYTES))
+
+    def test_vault_format_detection(self):
+        from src.server import (
+            VAULT_MAGIC,
+            VaultFormatError,
+            _encode_vault,
+            _new_argon2_vault_blob,
+            _parse_vault_bytes,
+            derive_key,
+            encrypt,
+        )
+
+        blob = _new_argon2_vault_blob("VaultFormatPass123!", '{"entries": []}')
+        self.assertEqual(blob[:4], VAULT_MAGIC)
+        parsed = _parse_vault_bytes(blob)
+        self.assertEqual(parsed["version"], 2)
+        self.assertEqual(parsed["kdf"], "argon2id")
+        self.assertEqual(parsed["m_cost"], 19456)
+        self.assertEqual(parsed["t_cost"], 2)
+        self.assertEqual(parsed["p_cost"], 1)
+        self.assertEqual(_encode_vault(parsed, parsed["blob"]), blob)
+
+        # Legacy format: 32-byte salt + PBKDF2 blob
+        salt = b"L" * SALT_BYTES
+        key = derive_key("LegacyPass123!", salt)
+        legacy = salt + encrypt('{"entries": []}', key)
+        legacy_parsed = _parse_vault_bytes(legacy)
+        self.assertEqual(legacy_parsed["version"], 1)
+        self.assertEqual(legacy_parsed["kdf"], "pbkdf2-sha256")
+        self.assertEqual(_encode_vault(legacy_parsed, legacy_parsed["blob"]), legacy)
+
+        # Truncated or unsupported headers are rejected
+        with self.assertRaises(VaultFormatError) as ctx:
+            _parse_vault_bytes(blob[:60])
+        self.assertEqual(ctx.exception.code, "VAULT_CORRUPTED")
+        bad_version = bytearray(blob)
+        bad_version[4] = 9
+        with self.assertRaises(VaultFormatError):
+            _parse_vault_bytes(bytes(bad_version))
+        bad_params = bytearray(blob)
+        bad_params[8:12] = (1).to_bytes(4, "big")  # m_cost too small
+        with self.assertRaises(VaultFormatError):
+            _parse_vault_bytes(bytes(bad_params))
+
     def test_large_vault_5000_entries_stress(self):
         num_entries = 5500
         entries = [

@@ -29,7 +29,7 @@
           height="36"
         />
         <span class="brand-name">Nutcracker</span>
-        <span class="brand-badge">v0.4.1</span>
+        <span class="brand-badge">v0.4.2</span>
       </a>
 
       <nav class="primary-nav" aria-label="Primary">
@@ -75,7 +75,7 @@
             如同星鸦在荒野中藏匿数万颗种子并精准取回，Nutcracker 以 AES-256-GCM 本地加密金库与 ~30MB 原生桌面引擎，零云端依赖守护你的 OpenAI、Anthropic、Gemini、AWS 与 GitHub 凭据。
           </p>
           <div class="hero-cta">
-            <a href="#download" class="btn btn-primary" data-i18n="heroDownloadCta">下载 v0.4.1 桌面版</a>
+            <a href="#download" class="btn btn-primary" data-i18n="heroDownloadCta">下载 v0.4.2 桌面版</a>
             <a href="#quickstart" class="btn btn-outline" data-i18n="heroSourceCta">源码构建与文档</a>
           </div>
 
@@ -93,8 +93,8 @@
               <dd>AES-256-GCM</dd>
             </div>
             <div class="metric-item">
-              <dt data-i18n="metricKdfLabel">PBKDF2 迭代</dt>
-              <dd>310,000×</dd>
+              <dt data-i18n="metricKdfLabel">密钥衍生</dt>
+              <dd>Argon2id</dd>
             </div>
           </dl>
         </div>
@@ -138,7 +138,7 @@
             <div class="card-icon" aria-hidden="true">🔐</div>
             <h3 data-i18n="feat2Title">高强度本地密码学</h3>
             <p data-i18n="feat2Desc">
-              采用 AES-256-GCM 认证加密与 310,000 次 PBKDF2-HMAC-SHA256 密钥衍生，配合 POSIX 0600 权限与原子写入替换；内置主密码强度评估与强密码生成器，并支持 AES-256-GCM 加密导出（.ncexport）。
+              采用 AES-256-GCM 认证加密与 Argon2id 内存硬密钥衍生（旧 PBKDF2 金库可一键升级），配合 POSIX 0600 权限与原子写入替换；内置主密码强度评估与强密码生成器，支持 AES-256-GCM 加密导出（.ncexport）及 .ncexport / JSON / .env 导入。
             </p>
           </li>
           <li class="feature-card">
@@ -257,7 +257,7 @@
               <span data-i18n="spec2Desc">金库文件写入临时文件并落盘后再原子替换，避免异常断电造成数据损坏。</span>
             </li>
             <li>
-              <strong data-i18n="spec3Title">49 项自动化测试（33 Python + 16 Rust）+ 模糊与压测：</strong>
+              <strong data-i18n="spec3Title">62 项自动化测试（39 Python + 23 Rust）+ 模糊与压测：</strong>
               <span data-i18n="spec3Desc">覆盖单字节篡改拦截、UTF-8 边界、cargo-fuzz 畸形密文探测及 5,000+ 条密钥轮换压测。</span>
             </li>
             <li>
@@ -273,10 +273,10 @@
     <section id="download" class="section section-alt" aria-labelledby="download-heading">
       <div class="container">
         <div class="section-head">
-          <p class="section-kicker" data-i18n="downloadKicker">获取 v0.4.1</p>
+          <p class="section-kicker" data-i18n="downloadKicker">获取 v0.4.2</p>
           <h2 id="download-heading" data-i18n="downloadTitle">下载原生轻量安装包</h2>
           <p class="section-desc" data-i18n="downloadDesc">
-            安装包由 GitHub Actions 在推送 tag 时自动构建并托管于 GitHub Releases（v0.4.1），原生支持 macOS 与 Linux，并附带 SHA-256 校验和。
+            安装包由 GitHub Actions 在推送 tag 时自动构建并托管于 GitHub Releases（v0.4.2），原生支持 macOS 与 Linux，并附带 SHA-256 校验和。
           </p>
         </div>
 
@@ -290,19 +290,19 @@
             <ul class="download-links">
               <li>
                 <a
-                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.dmg"
+                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.dmg"
                   class="download-btn"
                 >
-                  <span>Nutcracker-v0.4.1-arm64.dmg</span>
+                  <span>Nutcracker-v0.4.2-arm64.dmg</span>
                   <span class="file-meta">DMG · Apple Silicon</span>
                 </a>
               </li>
               <li>
                 <a
-                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.zip"
+                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.zip"
                   class="download-btn"
                 >
-                  <span>Nutcracker-v0.4.1-arm64.zip</span>
+                  <span>Nutcracker-v0.4.2-arm64.zip</span>
                   <span class="file-meta">ZIP · Portable</span>
                 </a>
               </li>
@@ -318,19 +318,19 @@
             <ul class="download-links">
               <li>
                 <a
-                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/nutcracker_0.4.1_amd64.deb"
+                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/nutcracker_0.4.2_amd64.deb"
                   class="download-btn"
                 >
-                  <span>nutcracker_0.4.1_amd64.deb</span>
+                  <span>nutcracker_0.4.2_amd64.deb</span>
                   <span class="file-meta">DEB · Debian / Ubuntu</span>
                 </a>
               </li>
               <li>
                 <a
-                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-linux-x86_64.tar.gz"
+                  href="https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-linux-x86_64.tar.gz"
                   class="download-btn"
                 >
-                  <span>Nutcracker-v0.4.1-linux-x86_64.tar.gz</span>
+                  <span>Nutcracker-v0.4.2-linux-x86_64.tar.gz</span>
                   <span class="file-meta">TAR.GZ · Portable</span>
                 </a>
               </li>
@@ -339,8 +339,8 @@
         </div>
 
         <p class="release-all">
-          <a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.4.1" target="_blank" rel="noopener noreferrer" data-i18n="allReleasesLink">
-            在 GitHub Releases 查看 v0.4.1 完整发布说明与校验和 →
+          <a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.4.2" target="_blank" rel="noopener noreferrer" data-i18n="allReleasesLink">
+            在 GitHub Releases 查看 v0.4.2 完整发布说明与校验和 →
           </a>
         </p>
       </div>
@@ -464,7 +464,7 @@ cargo test --manifest-path src-tauri/Cargo.toml</code></pre>
             <details name="faq">
               <summary data-i18n="faq2Q">忘记主密码还能找回吗？</summary>
               <p data-i18n="faq2A">
-                不能。金库使用你的主密码经 310,000 次 PBKDF2-HMAC-SHA256 衍生密钥后以 AES-256-GCM 加密，没有任何后门或云端重置机制，请务必妥善保管主密码并定期使用导出功能备份。
+                不能。金库使用你的主密码经 Argon2id 衍生密钥后以 AES-256-GCM 加密，没有任何后门或云端重置机制，请务必妥善保管主密码并定期使用导出功能备份。
               </p>
             </details>
             <details name="faq">
@@ -491,7 +491,7 @@ cargo test --manifest-path src-tauri/Cargo.toml</code></pre>
       <nav aria-label="Footer">
         <ul>
           <li><a href="https://github.com/yourwayai/nutcracker" target="_blank" rel="noopener noreferrer">GitHub</a></li>
-          <li><a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.4.1" target="_blank" rel="noopener noreferrer" data-i18n="footerRelease">v0.4.1 发布页</a></li>
+          <li><a href="https://github.com/yourwayai/nutcracker/releases/tag/v0.4.2" target="_blank" rel="noopener noreferrer" data-i18n="footerRelease">v0.4.2 发布页</a></li>
           <li><a id="footer-docs-link" href="https://github.com/yourwayai/nutcracker/blob/main/README_CN.md" target="_blank" rel="noopener noreferrer" data-i18n="footerDocs">中文文档</a></li>
         </ul>
       </nav>

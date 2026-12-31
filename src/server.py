@@ -9,7 +9,9 @@ import functools
 import http.server
 import json
 import os
+import re
 import secrets
+import struct
 import subprocess
 import sys
 import threading
@@ -25,6 +27,13 @@ try:
     CRYPTO_OK = True
 except ImportError:
     CRYPTO_OK = False
+
+try:
+    from argon2.low_level import Type as Argon2Type
+    from argon2.low_level import hash_secret_raw
+    ARGON2_OK = True
+except ImportError:
+    ARGON2_OK = False
 
 # ── Dynamic Configuration Helpers ──────────────────────────────────────────────
 def get_vault_dir() -> Path:
@@ -50,6 +59,19 @@ MIN_PASSWORD_LEN = 8
 MAX_BODY_BYTES = 10 * 1024 * 1024
 EXPORT_FORMAT = 'nutcracker-encrypted-export'
 EXPORT_VERSION = 1
+# Vault format v2: "NCKV" magic + version + KDF id + params + salt, then the
+# AES-256-GCM blob (nonce || ciphertext || tag). Legacy vaults have no header
+# (32-byte salt || blob) and always use PBKDF2-HMAC-SHA256.
+VAULT_MAGIC = b'NCKV'
+VAULT_FORMAT_V2 = 2
+KDF_ARGON2ID = 1
+V2_HEADER_LEN = 52
+ARGON2_M_COST = 19_456  # KiB (19 MiB, OWASP minimum recommendation)
+ARGON2_T_COST = 2
+ARGON2_P_COST = 1
+ARGON2_M_MIN, ARGON2_M_MAX = 8 * 1024, 4 * 1024 * 1024
+ARGON2_T_MIN, ARGON2_T_MAX = 1, 20
+ARGON2_P_MIN, ARGON2_P_MAX = 1, 16
 # Kept in sync with the meta tag in src/renderer/index.html and
 # app.security.csp in src-tauri/tauri.conf.json.
 CSP_POLICY = (
@@ -87,6 +109,98 @@ def encrypt(plaintext: str, key: bytes) -> bytes:
 def decrypt(blob: bytes, key: bytes) -> str:
     nonce, ct = blob[:12], blob[12:]
     return AESGCM(key).decrypt(nonce, ct, None).decode('utf-8')
+
+
+class VaultFormatError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def derive_key_argon2(password: str, salt: bytes, m_cost: int = ARGON2_M_COST,
+                      t_cost: int = ARGON2_T_COST, p_cost: int = ARGON2_P_COST) -> bytes:
+    """Derive a 256-bit key with Argon2id (v1.3). Mirrors derive_key_argon2 in crypto.rs."""
+    return hash_secret_raw(
+        secret=password.encode('utf-8'),
+        salt=salt,
+        time_cost=t_cost,
+        memory_cost=m_cost,
+        parallelism=p_cost,
+        hash_len=32,
+        type=Argon2Type.ID,
+    )
+
+
+def _parse_vault_bytes(raw: bytes) -> dict:
+    """Detect vault format and return its parameters without deriving a key."""
+    if len(raw) >= 4 and raw[:4] == VAULT_MAGIC:
+        if len(raw) < V2_HEADER_LEN + NONCE_BYTES + 16:
+            raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file (too short).')
+        _, version, kdf_id, _, _, m_cost, t_cost, p_cost = struct.unpack('>4sBBBBIII', raw[:20])
+        if version != VAULT_FORMAT_V2 or kdf_id != KDF_ARGON2ID:
+            raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Unsupported vault format or KDF.')
+        if not (ARGON2_M_MIN <= m_cost <= ARGON2_M_MAX) or not (ARGON2_T_MIN <= t_cost <= ARGON2_T_MAX) \
+                or not (ARGON2_P_MIN <= p_cost <= ARGON2_P_MAX):
+            raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Unsupported Argon2id parameters.')
+        return {
+            'version': 2,
+            'kdf': 'argon2id',
+            'm_cost': m_cost,
+            't_cost': t_cost,
+            'p_cost': p_cost,
+            'salt': raw[20:V2_HEADER_LEN],
+            'blob': raw[V2_HEADER_LEN:],
+        }
+    if len(raw) < SALT_BYTES + NONCE_BYTES + 16:
+        raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file (too short).')
+    return {
+        'version': 1,
+        'kdf': 'pbkdf2-sha256',
+        'iterations': PBKDF2_ITERS,
+        'salt': raw[:SALT_BYTES],
+        'blob': raw[SALT_BYTES:],
+    }
+
+
+def _derive_vault_key(password: str, parsed: dict) -> bytes:
+    if parsed['kdf'] == 'argon2id':
+        return derive_key_argon2(password, parsed['salt'], parsed['m_cost'], parsed['t_cost'], parsed['p_cost'])
+    return derive_key(password, parsed['salt'])
+
+
+def _encode_vault(parsed: dict, blob: bytes) -> bytes:
+    if parsed['version'] == 2:
+        header = struct.pack(
+            '>4sBBBBIII',
+            VAULT_MAGIC, VAULT_FORMAT_V2, KDF_ARGON2ID, 0, 0,
+            parsed['m_cost'], parsed['t_cost'], parsed['p_cost'],
+        )
+        return header + parsed['salt'] + blob
+    return parsed['salt'] + blob
+
+
+def _new_argon2_vault_blob(password: str, payload_text: str) -> bytes:
+    if not ARGON2_OK:
+        raise RuntimeError('argon2-cffi is required to create or upgrade vaults to Argon2id.')
+    salt = secrets.token_bytes(SALT_BYTES)
+    key = derive_key_argon2(password, salt)
+    blob = encrypt(payload_text, key)
+    header = struct.pack(
+        '>4sBBBBIII',
+        VAULT_MAGIC, VAULT_FORMAT_V2, KDF_ARGON2ID, 0, 0,
+        ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST,
+    )
+    return header + salt + blob
+
+
+def current_vault_kdf():
+    """Return the KDF name of the on-disk vault without decrypting it."""
+    try:
+        raw = get_vault_file().read_bytes()
+        return _parse_vault_bytes(raw)['kdf']
+    except Exception:
+        return None
 
 # ── Error Codes ────────────────────────────────────────────────────────────────
 class ErrorCode:
@@ -152,45 +266,70 @@ def create_vault(password: str) -> dict:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password must be at least 8 characters.')
     if vault_exists():
         return error_response(ErrorCode.ALREADY_EXISTS, 'Vault already exists. Unlock it instead of creating a new one.')
+    if not ARGON2_OK:
+        return error_response(ErrorCode.INTERNAL_ERROR, 'argon2-cffi is required to create Argon2id vaults.')
     try:
-        salt = secrets.token_bytes(SALT_BYTES)
-        key  = derive_key(password, salt)
         payload = json.dumps({'entries': []})
-        encrypted = encrypt(payload, key)
-        _write_vault_bytes(salt + encrypted, exclusive=True)
+        _write_vault_bytes(_new_argon2_vault_blob(password, payload), exclusive=True)
         return {'ok': True}
     except FileExistsError:
         return error_response(ErrorCode.ALREADY_EXISTS, 'Vault already exists. Unlock it instead of creating a new one.')
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
 
+
+def _read_and_parse_vault():
+    """Read the vault file and parse its format header.
+    Returns (parsed, None) or (None, error_response)."""
+    if not vault_exists():
+        return None, error_response(ErrorCode.VAULT_NOT_FOUND, 'Vault file not found.')
+    try:
+        raw = get_vault_file().read_bytes()
+    except Exception as e:
+        return None, error_response(ErrorCode.INTERNAL_ERROR, f'Failed to read vault file: {e}')
+    try:
+        return _parse_vault_bytes(raw), None
+    except VaultFormatError as e:
+        return None, error_response(e.code, e.message)
+
+
+def _derive_or_error(password: str, parsed: dict):
+    try:
+        return _derive_vault_key(password, parsed), None
+    except Exception:
+        if parsed['kdf'] == 'argon2id' and not ARGON2_OK:
+            return None, error_response(
+                ErrorCode.INTERNAL_ERROR,
+                'argon2-cffi is required to open Argon2id vaults. Run: python3 -m pip install argon2-cffi',
+            )
+        return None, error_response(ErrorCode.INTERNAL_ERROR, 'Key derivation failed.')
+
+
 @_serialized
 def unlock_vault(password: str) -> dict:
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
-    if not vault_exists():
-        return error_response(ErrorCode.VAULT_NOT_FOUND, 'Vault file not found.')
+    parsed, err = _read_and_parse_vault()
+    if err is not None:
+        return err
+    key, err = _derive_or_error(password, parsed)
+    if err is not None:
+        return err
     try:
-        raw = get_vault_file().read_bytes()
-    except Exception as e:
-        return error_response(ErrorCode.INTERNAL_ERROR, f'Failed to read vault file: {e}')
-
-    if len(raw) < SALT_BYTES + 12 + 16:
-        return error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file (too short).')
-
-    salt = raw[:SALT_BYTES]
-    blob = raw[SALT_BYTES:]
-    try:
-        key = derive_key(password, salt)
-        text = decrypt(blob, key)
+        text = decrypt(parsed['blob'], key)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password or corrupted vault.')
-
     try:
         data = json.loads(text)
-        return {'ok': True, 'data': data}
     except Exception:
         return error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault payload: invalid JSON.')
+    return {
+        'ok': True,
+        'data': data,
+        'kdf': parsed['kdf'],
+        'needs_upgrade': parsed['kdf'] != 'argon2id',
+    }
+
 
 @_serialized
 def save_vault(password: str, data: dict) -> dict:
@@ -201,34 +340,26 @@ def save_vault(password: str, data: dict) -> dict:
             ErrorCode.INVALID_ARGUMENT,
             'Vault data must be an object with an "entries" list.',
         )
-    if not vault_exists():
-        return error_response(ErrorCode.VAULT_NOT_FOUND, 'Vault file not found.')
+    parsed, err = _read_and_parse_vault()
+    if err is not None:
+        return err
+    key, err = _derive_or_error(password, parsed)
+    if err is not None:
+        return err
     try:
-        raw = get_vault_file().read_bytes()
-    except Exception as e:
-        return error_response(ErrorCode.INTERNAL_ERROR, f'Failed to read vault file: {e}')
-
-    if len(raw) < SALT_BYTES + 12 + 16:
-        return error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file.')
-
-    salt = raw[:SALT_BYTES]
-    blob = raw[SALT_BYTES:]
-    try:
-        key = derive_key(password, salt)
         # Verify the supplied password against the existing ciphertext before
         # overwriting, otherwise a wrong password would silently re-key the
         # vault and permanently lock the user out.
-        decrypt(blob, key)
+        decrypt(parsed['blob'], key)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
-
     try:
         text = json.dumps(data)
-        encrypted = encrypt(text, key)
-        _write_vault_bytes(salt + encrypted)
+        _write_vault_bytes(_encode_vault(parsed, encrypt(text, key)))
         return {'ok': True}
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
+
 
 @_serialized
 def change_password(old_pw: str, new_pw: str) -> dict:
@@ -236,31 +367,51 @@ def change_password(old_pw: str, new_pw: str) -> dict:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Both old and new passwords are required.')
     if len(new_pw) < MIN_PASSWORD_LEN:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'New password must be at least 8 characters.')
-    if not vault_exists():
-        return error_response(ErrorCode.VAULT_NOT_FOUND, 'Vault file not found.')
+    if not ARGON2_OK:
+        return error_response(ErrorCode.INTERNAL_ERROR, 'argon2-cffi is required to change passwords.')
+    parsed, err = _read_and_parse_vault()
+    if err is not None:
+        return err
+    old_key, err = _derive_or_error(old_pw, parsed)
+    if err is not None:
+        return err
     try:
-        raw = get_vault_file().read_bytes()
-    except Exception as e:
-        return error_response(ErrorCode.INTERNAL_ERROR, f'Failed to read vault file: {e}')
-
-    if len(raw) < SALT_BYTES + 12 + 16:
-        return error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file.')
-
-    old_salt = raw[:SALT_BYTES]
-    old_blob = raw[SALT_BYTES:]
-    try:
-        old_key = derive_key(old_pw, old_salt)
-        text = decrypt(old_blob, old_key)
+        text = decrypt(parsed['blob'], old_key)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong current password.')
-
     try:
-        new_salt = secrets.token_bytes(SALT_BYTES)
-        new_key  = derive_key(new_pw, new_salt)
-        _write_vault_bytes(new_salt + encrypt(text, new_key))
+        # Changing the password always writes the latest Argon2id vault format.
+        _write_vault_bytes(_new_argon2_vault_blob(new_pw, text))
         return {'ok': True}
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
+
+
+@_serialized
+def migrate_vault(password: str) -> dict:
+    """Upgrade a legacy PBKDF2 vault to Argon2id in place (same password/data)."""
+    if not password:
+        return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
+    if not ARGON2_OK:
+        return error_response(ErrorCode.INTERNAL_ERROR, 'argon2-cffi is required to upgrade vaults to Argon2id.')
+    parsed, err = _read_and_parse_vault()
+    if err is not None:
+        return err
+    if parsed['kdf'] == 'argon2id':
+        return {'ok': True, 'migrated': False, 'kdf': 'argon2id'}
+    old_key, err = _derive_or_error(password, parsed)
+    if err is not None:
+        return err
+    try:
+        text = decrypt(parsed['blob'], old_key)
+    except Exception:
+        return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
+    try:
+        _write_vault_bytes(_new_argon2_vault_blob(password, text))
+        return {'ok': True, 'migrated': True, 'kdf': 'argon2id'}
+    except Exception as e:
+        return error_response(ErrorCode.INTERNAL_ERROR, str(e))
+
 
 def build_encrypted_export(payload_text: str, passphrase: str) -> str:
     """Wrap a vault payload in a self-describing, passphrase-encrypted envelope."""
@@ -287,21 +438,14 @@ def export_vault(password: str, export_path: str, encrypted: bool = False, passp
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
     if passphrase and len(passphrase) < MIN_PASSWORD_LEN:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Export passphrase must be at least 8 characters.')
-    if not vault_exists():
-        return error_response(ErrorCode.VAULT_NOT_FOUND, 'Vault file not found.')
+    parsed, err = _read_and_parse_vault()
+    if err is not None:
+        return err
+    key, err = _derive_or_error(password, parsed)
+    if err is not None:
+        return err
     try:
-        raw = get_vault_file().read_bytes()
-    except Exception as e:
-        return error_response(ErrorCode.INTERNAL_ERROR, f'Failed to read vault file: {e}')
-
-    if len(raw) < SALT_BYTES + NONCE_BYTES + 16:
-        return error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file.')
-
-    salt = raw[:SALT_BYTES]
-    blob = raw[SALT_BYTES:]
-    try:
-        key = derive_key(password, salt)
-        text = decrypt(blob, key)
+        text = decrypt(parsed['blob'], key)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
 
@@ -325,6 +469,295 @@ def export_vault(password: str, export_path: str, encrypted: bool = False, passp
         return {'ok': True, 'encrypted': bool(encrypted)}
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
+
+# ── Import (.ncexport / Nutcracker JSON / .env) ────────────────────────────────
+# Kept in sync with PLATFORM_PREFIXES in src-tauri/src/import.rs.
+PLATFORM_PREFIXES = {
+    'OPENAI': ('OpenAI', 'AI'),
+    'CHATGPT': ('OpenAI', 'AI'),
+    'ANTHROPIC': ('Anthropic', 'AI'),
+    'CLAUDE': ('Anthropic', 'AI'),
+    'GOOGLE': ('Google', 'AI'),
+    'GEMINI': ('Google', 'AI'),
+    'GROQ': ('Groq', 'AI'),
+    'MISTRAL': ('Mistral', 'AI'),
+    'COHERE': ('Cohere', 'AI'),
+    'OPENROUTER': ('OpenRouter', 'AI'),
+    'HUGGINGFACE': ('Hugging Face', 'AI'),
+    'HF': ('Hugging Face', 'AI'),
+    'DEEPSEEK': ('DeepSeek', 'AI'),
+    'XAI': ('xAI', 'AI'),
+    'GROK': ('xAI', 'AI'),
+    'PERPLEXITY': ('Perplexity', 'AI'),
+    'AWS': ('AWS', 'Cloud'),
+    'AMAZON': ('AWS', 'Cloud'),
+    'AZURE': ('Azure', 'Cloud'),
+    'CLOUDFLARE': ('Cloudflare', 'Cloud'),
+    'DIGITALOCEAN': ('DigitalOcean', 'Cloud'),
+    'GITHUB': ('GitHub', 'Dev'),
+    'GH': ('GitHub', 'Dev'),
+    'GITLAB': ('GitLab', 'Dev'),
+    'VERCEL': ('Vercel', 'Dev'),
+    'NETLIFY': ('Netlify', 'Dev'),
+    'STRIPE': ('Stripe', 'Payment'),
+    'PAYPAL': ('PayPal', 'Payment'),
+    'SLACK': ('Slack', 'Productivity'),
+    'NOTION': ('Notion', 'Productivity'),
+    'LINEAR': ('Linear', 'Productivity'),
+    'SUPABASE': ('Supabase', 'Database'),
+    'FIREBASE': ('Firebase', 'Database'),
+    'MONGODB': ('MongoDB', 'Database'),
+    'MONGO': ('MongoDB', 'Database'),
+    'TWILIO': ('Twilio', 'Communication'),
+    'SENDGRID': ('SendGrid', 'Communication'),
+    'RESEND': ('Resend', 'Communication'),
+}
+PRESET_CATEGORIES = {name: category for name, category in PLATFORM_PREFIXES.values()}
+ENV_KEY_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+IMPORT_MODES = ('merge', 'replace')
+
+
+def _now_iso() -> str:
+    return time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())
+
+
+def _new_entry_id() -> str:
+    return f'imp_{secrets.token_hex(16)}'
+
+
+def _infer_platform_from_key(env_key: str):
+    prefix = env_key.split('_', 1)[0].upper()
+    if prefix in PLATFORM_PREFIXES:
+        return PLATFORM_PREFIXES[prefix]
+    return (prefix.title() if prefix else 'Imported', 'Other')
+
+
+def _normalize_import_entry(raw):
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get('value', raw.get('key'))
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+
+    platform = raw.get('platform')
+    if not isinstance(platform, str) or not platform.strip():
+        platform = 'Imported'
+    platform = platform.strip()
+
+    label = raw.get('label', raw.get('title', ''))
+    label = label.strip() if isinstance(label, str) else ''
+    notes = raw.get('notes', '')
+    notes = notes if isinstance(notes, str) else ''
+    category = raw.get('category')
+    category = category.strip() if isinstance(category, str) else ''
+    if not category:
+        category = PRESET_CATEGORIES.get(platform, 'Other')
+
+    entry_id = raw.get('id')
+    if not isinstance(entry_id, str) or not entry_id.strip():
+        entry_id = _new_entry_id()
+    created_at = raw.get('createdAt')
+    if not isinstance(created_at, str) or not created_at.strip():
+        created_at = _now_iso()
+
+    entry = {
+        'id': entry_id,
+        'platform': platform,
+        'label': label,
+        'value': value,
+        'category': category,
+        'notes': notes,
+        'createdAt': created_at,
+    }
+    if raw.get('favorite') is True:
+        entry['favorite'] = True
+    if isinstance(raw.get('lastUsedAt'), str) and raw['lastUsedAt']:
+        entry['lastUsedAt'] = raw['lastUsedAt']
+    return entry
+
+
+def parse_env_entries(text: str):
+    """Parse .env text into vault entries; returns (entries, skipped_lines)."""
+    entries = []
+    skipped = 0
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('export '):
+            line = line[7:].strip()
+        if '=' not in line:
+            skipped += 1
+            continue
+        key, _, value = line.partition('=')
+        key = key.strip()
+        value = value.strip()
+        quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'")
+        if quoted:
+            value = value[1:-1]
+        elif ' #' in value:
+            value = value.split(' #', 1)[0].strip()
+        if not key or not value or not ENV_KEY_RE.match(key):
+            skipped += 1
+            continue
+        platform, category = _infer_platform_from_key(key)
+        entries.append({
+            'id': _new_entry_id(),
+            'platform': platform,
+            'label': key,
+            'value': value,
+            'category': category,
+            'notes': '',
+            'createdAt': _now_iso(),
+        })
+    return entries, skipped
+
+
+def _decrypt_export_envelope(envelope: dict, master_password: str, passphrase: str):
+    if envelope.get('version') != EXPORT_VERSION:
+        return None, error_response(ErrorCode.INVALID_ARGUMENT, 'Unsupported export version.')
+    if envelope.get('kdf') != 'pbkdf2-sha256' or envelope.get('cipher') != 'aes-256-gcm':
+        return None, error_response(ErrorCode.INVALID_ARGUMENT, 'Unsupported export KDF or cipher.')
+    if envelope.get('iterations') != PBKDF2_ITERS:
+        return None, error_response(ErrorCode.INVALID_ARGUMENT, 'Unsupported export KDF parameters.')
+    try:
+        salt = base64.b64decode(envelope['salt'], validate=True)
+        nonce = base64.b64decode(envelope['nonce'], validate=True)
+        ciphertext = base64.b64decode(envelope['ciphertext'], validate=True)
+    except Exception:
+        return None, error_response(ErrorCode.INVALID_ARGUMENT, 'Malformed export envelope.')
+    if len(salt) != SALT_BYTES or len(nonce) != NONCE_BYTES or len(ciphertext) < 16:
+        return None, error_response(ErrorCode.INVALID_ARGUMENT, 'Malformed export envelope.')
+    secret = passphrase or master_password
+    try:
+        key = derive_key(secret, salt)
+        text = decrypt(nonce + ciphertext, key)
+    except Exception:
+        return None, error_response(ErrorCode.AUTH_FAILED, 'Wrong export passphrase or corrupted export file.')
+    try:
+        data = json.loads(text)
+    except Exception:
+        return None, error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted export payload: invalid JSON.')
+    if not isinstance(data, dict) or not isinstance(data.get('entries'), list):
+        return None, error_response(ErrorCode.INVALID_ARGUMENT, 'Export payload does not contain a valid entries list.')
+    return data, None
+
+
+def parse_import_payload(payload_text: str, master_password: str, passphrase: str = ''):
+    """Detect the import format and return (format, raw_entries, invalid_count)."""
+    stripped = payload_text.lstrip('\ufeff \t\r\n')
+    if not stripped:
+        return None, None, error_response(ErrorCode.INVALID_ARGUMENT, 'Import file is empty.')
+    if stripped.startswith('{') or stripped.startswith('['):
+        try:
+            parsed = json.loads(stripped)
+        except Exception:
+            return None, None, error_response(ErrorCode.INVALID_ARGUMENT, 'Invalid JSON import file.')
+        if isinstance(parsed, dict) and parsed.get('format') == EXPORT_FORMAT:
+            data, err = _decrypt_export_envelope(parsed, master_password, passphrase)
+            if err is not None:
+                return None, None, err
+            return 'ncexport', data['entries'], 0
+        if isinstance(parsed, dict) and isinstance(parsed.get('entries'), list):
+            return 'json', parsed['entries'], 0
+        return None, None, error_response(
+            ErrorCode.INVALID_ARGUMENT,
+            'Unrecognized JSON format. Expected a Nutcracker export or {"entries": [...]}.',
+        )
+    entries, skipped = parse_env_entries(stripped)
+    if not entries:
+        return None, None, error_response(ErrorCode.INVALID_ARGUMENT, 'No KEY=VALUE pairs found in .env file.')
+    return 'env', entries, skipped
+
+
+@_serialized
+def import_vault(password: str, payload_text: str, mode: str = 'merge', passphrase: str = '') -> dict:
+    if not password:
+        return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
+    if mode not in IMPORT_MODES:
+        return error_response(ErrorCode.INVALID_ARGUMENT, 'Import mode must be "merge" or "replace".')
+    if not isinstance(payload_text, str) or not payload_text.strip():
+        return error_response(ErrorCode.INVALID_ARGUMENT, 'Import file is empty.')
+    parsed, err = _read_and_parse_vault()
+    if err is not None:
+        return err
+    key, err = _derive_or_error(password, parsed)
+    if err is not None:
+        return err
+    try:
+        text = decrypt(parsed['blob'], key)
+        current = json.loads(text)
+    except Exception:
+        return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
+    if not isinstance(current, dict):
+        return error_response(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault payload.')
+
+    fmt, raw_entries, parse_skipped = parse_import_payload(payload_text, password, passphrase)
+    if fmt is None:
+        # parse_skipped carries the error response
+        return parse_skipped
+
+    normalized = []
+    invalid = parse_skipped
+    for raw_entry in raw_entries:
+        entry = _normalize_import_entry(raw_entry)
+        if entry is None:
+            invalid += 1
+        else:
+            normalized.append(entry)
+    if not normalized:
+        return error_response(ErrorCode.INVALID_ARGUMENT, 'No valid entries found in import file.')
+
+    existing = current.get('entries') if isinstance(current.get('entries'), list) else []
+    existing = [e for e in existing if isinstance(e, dict)]
+
+    if mode == 'replace':
+        used_ids = set()
+        result_entries = []
+        for entry in normalized:
+            if entry['id'] in used_ids:
+                entry['id'] = _new_entry_id()
+            used_ids.add(entry['id'])
+            result_entries.append(entry)
+        imported_count = len(result_entries)
+        skipped_count = invalid
+    else:
+        used_ids = {str(e.get('id')) for e in existing if e.get('id')}
+        seen = {
+            (str(e.get('platform', '')).strip().lower(), str(e.get('value', '')))
+            for e in existing
+        }
+        result_entries = list(existing)
+        imported_count = 0
+        skipped_count = invalid
+        for entry in normalized:
+            signature = (entry['platform'].lower(), entry['value'])
+            if signature in seen:
+                skipped_count += 1
+                continue
+            if entry['id'] in used_ids:
+                entry['id'] = _new_entry_id()
+            used_ids.add(entry['id'])
+            seen.add(signature)
+            result_entries.append(entry)
+            imported_count += 1
+
+    new_data = dict(current)
+    new_data['entries'] = result_entries
+    try:
+        new_text = json.dumps(new_data)
+        _write_vault_bytes(_encode_vault(parsed, encrypt(new_text, key)))
+    except Exception as e:
+        return error_response(ErrorCode.INTERNAL_ERROR, str(e))
+    return {
+        'ok': True,
+        'format': fmt,
+        'mode': mode,
+        'imported': imported_count,
+        'skipped': skipped_count,
+        'total': len(result_entries),
+    }
 
 # ── HTTP Handler ───────────────────────────────────────────────────────────────
 STATIC_DIR = Path(__file__).parent / 'renderer'
@@ -451,6 +884,8 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
                 'vault_exists': vault_exists(),
                 'vault_path': str(get_vault_file()),
                 'crypto_ok': CRYPTO_OK,
+                'argon2_ok': ARGON2_OK,
+                'kdf': current_vault_kdf(),
                 'port': actual_port,
             })
         else:
@@ -516,6 +951,21 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
             default_name = 'nutcracker-export.ncexport' if encrypted else 'nutcracker-export.json'
             dest = req.get('path') or str(Path.home() / default_name)
             self.send_json(export_vault(pw, dest, encrypted=encrypted, passphrase=passphrase))
+
+        elif path == '/api/vault/import':
+            pw = req.get('password', '')
+            payload = req.get('payload', '')
+            mode = req.get('mode', 'merge') or 'merge'
+            passphrase = req.get('passphrase', '') or ''
+            if not isinstance(payload, str):
+                self.send_json(error_response(ErrorCode.INVALID_ARGUMENT, 'Import payload must be text'))
+            elif not isinstance(mode, str) or not isinstance(passphrase, str):
+                self.send_json(error_response(ErrorCode.INVALID_ARGUMENT, 'Invalid import parameters'))
+            else:
+                self.send_json(import_vault(pw, payload, mode=mode, passphrase=passphrase))
+
+        elif path == '/api/vault/migrate':
+            self.send_json(migrate_vault(req.get('password', '')))
 
         elif path == '/api/app/quit':
             self.send_json({'ok': True})
@@ -622,9 +1072,14 @@ def main():
         os.environ['NUTCRACKER_NO_BROWSER'] = "1"
         os.environ['NUTCRACKER_HEADLESS'] = "1"
 
-    if not CRYPTO_OK:
-        print('ERROR: cryptography package not installed.')
-        print('Run: python3 -m pip install cryptography --user')
+    if not CRYPTO_OK or not ARGON2_OK:
+        missing = []
+        if not CRYPTO_OK:
+            missing.append('cryptography')
+        if not ARGON2_OK:
+            missing.append('argon2-cffi')
+        print(f'ERROR: required Python package(s) not installed: {", ".join(missing)}')
+        print(f'Run: python3 -m pip install {" ".join(missing)} --user')
         sys.exit(1)
 
     port = get_configured_port()

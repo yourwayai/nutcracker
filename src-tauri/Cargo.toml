@@ -1,6 +1,6 @@
 [package]
 name = "nutcracker"
-version = "0.4.1"
+version = "0.4.2"
 description = "API Key Manager"
 homepage = "https://ntcrkr.app.tc/"
 edition = "2021"
@@ -14,9 +14,17 @@ tauri-plugin-global-shortcut = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 aes-gcm = "0.10"
+argon2 = "0.5"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac", "sha2"] }
 sha2 = "0.10"
 rand = "0.8"
 dirs = "5.0"
 zeroize = "1.9"
 base64 = "0.21"
+
+# Keep key derivation fast in unoptimized dev/test builds.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/平台支持-macOS%20%7C%20Linux-blue?style=flat-square" alt="平台" />
     <img src="https://img.shields.io/badge/架构选型-Tauri%20v2%20%2B%20Rust-orange?style=flat-square" alt="架构" />
     <img src="https://img.shields.io/badge/加密算法-AES--256--GCM-green?style=flat-square" alt="加密" />
-    <img src="https://img.shields.io/badge/密钥衍生-PBKDF2--SHA256%20(31万次)-purple?style=flat-square" alt="KDF" />
+    <img src="https://img.shields.io/badge/密钥衍生-Argon2id%20%7C%20PBKDF2-purple?style=flat-square" alt="KDF" />
     <img src="https://img.shields.io/badge/常驻内存-~30MB-emerald?style=flat-square" alt="内存" />
   </p>
 
@@ -44,7 +44,8 @@
   - **安装包体积小巧**：Linux `.deb` 安装包仅 **3.6 MB**，macOS `.zip` 仅 **6.8 MB**。
 - **高安全级别加密实现**：
   - **AES-256-GCM** 认证对称加密，防篡改、防伪造。
-  - **PBKDF2-HMAC-SHA256** 密钥衍生（高达 **310,000 次哈希迭代**），从根源杜绝离线字典与暴力穷举破解。
+  - **Argon2id** 密钥衍生（抗 GPU/ASIC 的内存硬算法，19 MiB / 2 轮），所有新建及改密后的金库默认使用；旧金库继续兼容 **PBKDF2-HMAC-SHA256**（310,000 次迭代），可正常解锁并在设置中一键平滑升级为 Argon2id（修改主密码时也会自动升级）。
+  - 带版本号的金库文件头（`NCKV` v2，自描述 KDF 参数），Rust 原生内核与 Python 备用运行时格式完全一致。
   - 采用 POSIX `0600` 专用安全文件权限与**原子替换写入**（Atomic Swap），防止断电或意外退出导致金库损坏。
 - **现代化暗色交互界面**：
   - 预置平台分类与图标/品牌配色（OpenAI、Anthropic、AWS、GitHub、Stripe、Google、Groq 等），同时支持自定义分类；新增条目自动归类。
@@ -52,6 +53,7 @@
   - 敏感凭据默认脱敏掩码展示，支持一键点击直拷剪贴板；支持批量选择后删除或批量移动分类。
   - 支持金库主密码在线修改，内置主密码强度评估与密码生成器（加密随机 20 位强密码）。
   - 支持明文 JSON 导出，以及可移植的 AES-256-GCM 加密导出（`.ncexport`，PBKDF2-HMAC-SHA256 310,000 次迭代，可选独立导出口令或复用主密码）。
+  - 支持从 `.ncexport` 加密导出（导出口令或主密码）、Nutcracker JSON 导出以及 `.env` 文件批量导入（`KEY=VALUE`，自动忽略注释与空行，按 `OPENAI_`、`AWS_`、`GITHUB_` 等前缀推断平台），提供「合并去重」与「覆盖替换」两种模式。
 - **极速呼出与安全默认行为**：
   - 全局快捷键 **Ctrl/Cmd+Shift+N** 与系统托盘：随时呼出/隐藏窗口；点击关闭按钮时隐藏到托盘而非退出程序。
   - 可配置空闲自动锁定（1 / 5 / 15 / 30 分钟或永不锁定）；窗口隐藏或页面不可见时立即锁定。
@@ -68,15 +70,15 @@
 
 ### 1. 预编译安装包直接下载
 
-最新版本（**v0.4.1**）的安装包由 GitHub Actions 在推送 `v*` tag 时自动构建并上传至 GitHub Releases：
+最新版本（**v0.4.2**）的安装包由 GitHub Actions 在推送 `v*` tag 时自动构建并上传至 GitHub Releases：
 
 - **macOS（Apple Silicon / arm64）**：
-  - 📀 [Nutcracker-v0.4.1-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.dmg) — 打开后直接拖动到 `Applications` 即可安装。
-  - 📦 [Nutcracker-v0.4.1-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.zip) — 免安装便携压缩包。
+  - 📀 [Nutcracker-v0.4.2-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.dmg) — 打开后直接拖动到 `Applications` 即可安装。
+  - 📦 [Nutcracker-v0.4.2-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.zip) — 免安装便携压缩包。
 - **Linux（x86_64）**：
-  - 🐧 [nutcracker_0.4.1_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/nutcracker_0.4.1_amd64.deb) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.4.1_amd64.deb`
-  - 📦 [Nutcracker-v0.4.1-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-linux-x86_64.tar.gz) — 通用 Linux 便携包，内含可执行文件、README 与 LICENSE。
-- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/SHA256SUMS.txt) — 所有发布文件的校验和。
+  - 🐧 [nutcracker_0.4.2_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/nutcracker_0.4.2_amd64.deb) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.4.2_amd64.deb`
+  - 📦 [Nutcracker-v0.4.2-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-linux-x86_64.tar.gz) — 通用 Linux 便携包，内含可执行文件、README 与 LICENSE。
+- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/SHA256SUMS.txt) — 所有发布文件的校验和。
 
 ### 2. 源码构建与运行
 
@@ -95,6 +97,8 @@ cargo run --release --manifest-path src-tauri/Cargo.toml
 
 # 方式 C（macOS）：在访达（Finder）中直接双击 Nutcracker.command
 ```
+
+> Python 备用运行时（以及测试套件）依赖：`python3 -m pip install cryptography argon2-cffi`。
 
 ### 3. 首次使用流程
 
@@ -119,7 +123,7 @@ Nutcracker 原生支持通过环境变量与 CLI 参数灵活定制存储路径�
 
 ## 🧪 自动化测试与质量保障
 
-Nutcracker 包含覆盖 49 个测试用例（33 项 Python + 16 项 Rust）的全流程自动化回归套件，严格保证金融级加密安全、API 契约以及双运行时数据零锁死互通：
+Nutcracker 包含覆盖 62 个测试用例（39 项 Python + 23 项 Rust）的全流程自动化回归套件，严格保证金融级加密安全、API 契约以及双运行时数据零锁死互通：
 
 ```bash
 # 执行完整统一测试套件（Python + Rust + 服务端 API）
@@ -135,9 +139,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - **标准化结构化错误码响应**：Python 与 Rust 端强类型镜像对齐结构化响应契约（`AUTH_FAILED`、`VAULT_CORRUPTED`、`VAULT_NOT_FOUND`、`ALREADY_EXISTS`、`INVALID_ARGUMENT`），彻底消除纯字符串断言失效隐患。
 - **Cargo 工具链自适应探测**：优先识别 `$CARGO_HOME/bin` 与 `PATH`，并遍历 `~/.cargo/bin`、XDG 数据目录、`asdf`/`mise` shims、Homebrew 及 `/usr/local/bin` 等跨平台路径，缺失时输出清晰 `rustup` 安装指引。
 - **内存清零、模糊测试与大规模压测**：Rust 原生层通过 `zeroize` 在作用域结束时主动擦除主密码、32 字节派生密钥与明文缓冲区；内置畸形密文模糊测试、`cargo-fuzz`  harness（`src-tauri/fuzz`）以及 5,000+ 条密钥大金库轮换与原子写入压测。
-- **高强度密码学校验**：310,000 次 PBKDF2-HMAC-SHA256 迭代、AES-256-GCM 加密完整性、防单字节篡改拦截与中文 UTF-8 边界测试。
+- **高强度密码学校验**：Argon2id（v1.3，Rust 与 Python 共用固定跨运行时向量）与旧版 PBKDF2-HMAC-SHA256（310,000 次迭代）、AES-256-GCM 加密完整性、防单字节篡改拦截、带版本号金库头的解析/校验以及中文 UTF-8 边界测试。
 - **双运行时互解验证**：确保 Python 加密的金库可被 Rust 原生层秒级读取，反之亦然。
 - **金库完整生命周期**：金库创建（拒绝覆盖已有金库）、解锁失败拦截、凭证增删查改、主密码平滑轮换、明文导出与加密 `.ncexport` 导出（含导出口令校验）；同时覆盖静态资源服务、入参校验、安全响应头与并发保存串行化。
+- **导入与 KDF 迁移**：`.ncexport` / Nutcracker JSON / `.env` 导入（平台前缀推断、合并去重、覆盖替换、非法输入拒绝）以及旧 PBKDF2 金库解锁与一键升级 Argon2id，双运行时均有覆盖。
 - **密码工具单测**：通过 Node 校验前端密码强度评估（弱口令/常见词/序列惩罚）与密码学安全随机密码生成器。
 
 ---

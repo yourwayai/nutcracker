@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux-blue?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/Architecture-Tauri%20v2%20%2B%20Rust-orange?style=flat-square" alt="Architecture" />
     <img src="https://img.shields.io/badge/Encryption-AES--256--GCM-green?style=flat-square" alt="Encryption" />
-    <img src="https://img.shields.io/badge/KDF-PBKDF2--SHA256%20(310k)-purple?style=flat-square" alt="KDF" />
+    <img src="https://img.shields.io/badge/KDF-Argon2id%20%7C%20PBKDF2-purple?style=flat-square" alt="KDF" />
     <img src="https://img.shields.io/badge/Memory%20Footprint-~30MB-emerald?style=flat-square" alt="Memory" />
   </p>
 
@@ -42,7 +42,8 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
   - Lightweight native packages: **3.6 MB** (Linux `.deb`) and **6.8 MB** (macOS `.zip`).
 - **Military-Grade Cryptography**:
   - **AES-256-GCM** authenticated symmetric encryption.
-  - **PBKDF2-HMAC-SHA256** key derivation with **310,000 iterations** to defeat brute-force dictionary attacks.
+  - **Argon2id** key derivation (memory-hard, 19 MiB / 2 passes) for all new and changed vaults, with **PBKDF2-HMAC-SHA256** (310,000 iterations) kept for legacy vaults. Legacy vaults unlock normally and can be upgraded to Argon2id in one click from Settings (changing the master password also upgrades automatically).
+  - Versioned vault header (`NCKV` v2) with self-describing KDF parameters; identical format in the Rust core and Python fallback.
   - POSIX `0600` strict file permissions and atomic write/swap to eliminate vault corruption risks.
 - **Modern Dark UI**:
   - Preset platform categories with icons and brand colors (OpenAI, Anthropic, AWS, GitHub, Stripe, Google, Groq, and more) plus custom categories; new entries are auto-categorized.
@@ -50,6 +51,7 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
   - One-click copy-to-clipboard with masked credential view; batch selection to delete or move entries between categories.
   - Master password strength meter and cryptographically secure password generator; master password migration.
   - Export as plain JSON or as a portable AES-256-GCM encrypted file (`.ncexport`, PBKDF2-HMAC-SHA256 with 310,000 iterations, optional independent passphrase or master password fallback).
+  - Import keys from `.ncexport` encrypted exports (export passphrase or master password), Nutcracker JSON exports, or bulk `.env` files (`KEY=VALUE`, comments and blank lines ignored, platform inferred from prefixes such as `OPENAI_`, `AWS_`, `GITHUB_`), with merge-dedupe or replace modes.
 - **Instant Access & Safety Defaults**:
   - Global hotkey **Ctrl/Cmd+Shift+N** and system tray: show/hide instantly; closing the window hides it to tray instead of quitting.
   - Configurable idle auto-lock (1 / 5 / 15 / 30 minutes or never); locks immediately when the window is hidden or the page becomes invisible.
@@ -66,15 +68,15 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 
 ### 1. Prebuilt Packages (Direct Download)
 
-Installers for the latest release (**v0.4.1**) are built automatically by GitHub Actions on every `v*` tag and attached to GitHub Releases:
+Installers for the latest release (**v0.4.2**) are built automatically by GitHub Actions on every `v*` tag and attached to GitHub Releases:
 
 - **macOS (Apple Silicon / arm64)**:
-  - 📀 [Nutcracker-v0.4.1-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.dmg) — Drag into `Applications` to install.
-  - 📦 [Nutcracker-v0.4.1-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-arm64.zip) — Portable archive.
+  - 📀 [Nutcracker-v0.4.2-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.dmg) — Drag into `Applications` to install.
+  - 📦 [Nutcracker-v0.4.2-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-arm64.zip) — Portable archive.
 - **Linux (x86_64)**:
-  - 🐧 [nutcracker_0.4.1_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/nutcracker_0.4.1_amd64.deb) — `sudo dpkg -i nutcracker_0.4.1_amd64.deb`
-  - 📦 [Nutcracker-v0.4.1-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/Nutcracker-v0.4.1-linux-x86_64.tar.gz) — Portable binary with README and LICENSE.
-- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.4.1/SHA256SUMS.txt) — Checksums for all release assets.
+  - 🐧 [nutcracker_0.4.2_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/nutcracker_0.4.2_amd64.deb) — `sudo dpkg -i nutcracker_0.4.2_amd64.deb`
+  - 📦 [Nutcracker-v0.4.2-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/Nutcracker-v0.4.2-linux-x86_64.tar.gz) — Portable binary with README and LICENSE.
+- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.4.2/SHA256SUMS.txt) — Checksums for all release assets.
 
 ### 2. Run from Source
 
@@ -91,6 +93,8 @@ cargo run --release --manifest-path src-tauri/Cargo.toml
 
 # Option C: Double-click Nutcracker.command in macOS Finder
 ```
+
+> Python fallback runtime (and test suite) requires `python3 -m pip install cryptography argon2-cffi`.
 
 ### 3. First-Time Setup
 
@@ -126,15 +130,16 @@ python3 tests/run_all.py
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-**Key Test Coverage (49 Test Cases: 33 Python + 16 Rust):**
+**Key Test Coverage (62 Test Cases: 39 Python + 23 Rust):**
 - **Zero-Pollution Test Isolation**: Tests run in an isolated temporary directory with dynamic ephemeral port allocation (`find_free_port()`), guaranteeing zero collision and zero impact on your production `~/.nutcracker/vault.enc`.
 - **Intelligent Headless Auto-Detection**: Validates CLI `--headless` flag and environment auto-detection across CI, non-TTY pipes, and headless servers without graphical displays.
 - **Standardized API Error Codes**: Structured `{ ok: false, code: "...", error: "..." }` responses aligned across Python and Rust (`AUTH_FAILED`, `VAULT_CORRUPTED`, `VAULT_NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_ARGUMENT`).
 - **Adaptive Cargo Toolchain Discovery**: Automatically locates `cargo` via `$CARGO_HOME/bin`, `PATH`, `~/.cargo/bin`, XDG data dirs, `asdf`/`mise` shims, Homebrew, and `/usr/local/bin`, with clear `rustup` install guidance when absent.
 - **Memory Zeroization, Fuzzing & Scale Stress Testing**: Rust native layer wipes master passwords, derived 32-byte keys, and plaintext buffers via `zeroize`; includes deterministic fuzz tests, a `cargo-fuzz` harness (`src-tauri/fuzz`), and 5,000+ entry vault rotation stress tests.
-- **Cryptographic Guarantees**: PBKDF2-HMAC-SHA256 (310,000 iterations), AES-256-GCM authenticated encryption, deterministic key derivation, and single-byte tampering detection.
+- **Cryptographic Guarantees**: Argon2id (v1.3, fixed cross-runtime vector shared by Rust and Python) and legacy PBKDF2-HMAC-SHA256 (310,000 iterations), AES-256-GCM authenticated encryption, deterministic key derivation, single-byte tampering detection, and versioned vault header parsing/validation.
 - **Dual-Runtime Interoperability**: Verifies 100% data compatibility between Python and Tauri Rust native backends.
 - **API Full Lifecycle**: Vault initialization (refusing to overwrite an existing vault), authentication, credential CRUD, master password migration, plain JSON export, and encrypted `.ncexport` export with passphrase verification; static assets, request validation, security headers, and serialized concurrent saves are covered too.
+- **Import & KDF Migration**: `.ncexport` / Nutcracker JSON / `.env` import (platform inference, dedupe merge, replace mode, invalid input rejection) and legacy PBKDF2 vault unlock + one-click Argon2id migration are tested on both runtimes.
 - **Password Tools**: Node-based unit tests for the renderer strength estimator (weak/common/sequence penalties) and CSPRNG password generator.
 
 ---

@@ -26,7 +26,7 @@ jobs:
           node-version: '22'
 
       - name: Install Python dependencies
-        run: python3 -m pip install cryptography ruff
+        run: python3 -m pip install cryptography argon2-cffi ruff
 
       - name: Lint Python sources
         run: ruff check src tests

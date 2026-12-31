@@ -653,5 +653,245 @@ class TestServerAPI(unittest.TestCase):
         self.assertTrue(restore.get("ok"))
 
 
+    def test_18_import_encrypted_export_and_json(self):
+        # Export current vault (2 entries) encrypted with an independent passphrase.
+        export_path = Path(self.temp_dir) / "import_source.ncexport"
+        res = self._post("/api/vault/export", {
+            "password": "NewSecretPassword888!",
+            "path": str(export_path),
+            "encrypted": True,
+            "passphrase": "ExportPassphrase123!",
+        })
+        self.assertTrue(res.get("ok"))
+        envelope_text = export_path.read_text(encoding="utf-8")
+
+        base = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        original_entries = base["data"]["entries"]
+
+        # Replace vault contents with a single different entry.
+        res_save = self._post("/api/vault/save", {
+            "password": "NewSecretPassword888!",
+            "data": {"entries": [
+                {"id": "solo", "platform": "GitHub", "label": "Only", "value": "ghp_solo", "category": "Dev"}
+            ]},
+        })
+        self.assertTrue(res_save.get("ok"))
+
+        # Merge import of the encrypted export adds the 2 original entries.
+        res_import = self._post("/api/vault/import", {
+            "password": "NewSecretPassword888!",
+            "payload": envelope_text,
+            "mode": "merge",
+            "passphrase": "ExportPassphrase123!",
+        })
+        self.assertTrue(res_import.get("ok"), res_import)
+        self.assertEqual(res_import.get("format"), "ncexport")
+        self.assertEqual(res_import.get("imported"), 2)
+        self.assertEqual(res_import.get("total"), 3)
+
+        # Re-importing the same file skips duplicates.
+        res_again = self._post("/api/vault/import", {
+            "password": "NewSecretPassword888!",
+            "payload": envelope_text,
+            "mode": "merge",
+            "passphrase": "ExportPassphrase123!",
+        })
+        self.assertTrue(res_again.get("ok"))
+        self.assertEqual(res_again.get("imported"), 0)
+        self.assertEqual(res_again.get("skipped"), 2)
+        self.assertEqual(res_again.get("total"), 3)
+
+        # Replace mode with a plain JSON payload (legacy title/key aliases supported).
+        json_payload = json.dumps({"entries": [
+            {"title": "JSON Key", "key": "sk-from-json", "category": "AI", "notes": "imported"},
+            {"platform": "Stripe", "label": "Live", "value": "sk_live_123"},
+        ]})
+        res_replace = self._post("/api/vault/import", {
+            "password": "NewSecretPassword888!",
+            "payload": json_payload,
+            "mode": "replace",
+        })
+        self.assertTrue(res_replace.get("ok"), res_replace)
+        self.assertEqual(res_replace.get("format"), "json")
+        self.assertEqual(res_replace.get("imported"), 2)
+        self.assertEqual(res_replace.get("total"), 2)
+
+        unlocked = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        entries = unlocked["data"]["entries"]
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["value"], "sk-from-json")
+        self.assertEqual(entries[0]["label"], "JSON Key")
+        self.assertEqual(entries[0]["category"], "AI")
+        self.assertEqual(entries[1]["platform"], "Stripe")
+        self.assertEqual(entries[1]["category"], "Payment")
+
+        # Restore the original entries for later tests.
+        res_restore = self._post("/api/vault/save", {
+            "password": "NewSecretPassword888!",
+            "data": {"entries": original_entries},
+        })
+        self.assertTrue(res_restore.get("ok"))
+
+    def test_19_import_env_file(self):
+        env_text = (
+            "# API keys for local dev\n"
+            "\n"
+            "OPENAI_API_KEY=sk-env-openai\n"
+            "ANTHROPIC_API_KEY='sk-env-ant'\n"
+            "export GITHUB_TOKEN=ghp_env_token # personal\n"
+            "MISTRAL_API_KEY=\"m-env-123\"\n"
+            "CUSTOM_THING=value123\n"
+            "NOT_A_PAIR\n"
+        )
+        res = self._post("/api/vault/import", {
+            "password": "NewSecretPassword888!",
+            "payload": env_text,
+            "mode": "merge",
+        })
+        self.assertTrue(res.get("ok"), res)
+        self.assertEqual(res.get("format"), "env")
+        self.assertEqual(res.get("imported"), 5)
+        self.assertEqual(res.get("skipped"), 1)
+        self.assertEqual(res.get("total"), 7)
+
+        unlocked = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        entries = unlocked["data"]["entries"]
+        by_label = {e.get("label", e.get("title")): e for e in entries}
+        self.assertEqual(by_label["OPENAI_API_KEY"]["platform"], "OpenAI")
+        self.assertEqual(by_label["OPENAI_API_KEY"]["category"], "AI")
+        self.assertEqual(by_label["ANTHROPIC_API_KEY"]["value"], "sk-env-ant")
+        self.assertEqual(by_label["GITHUB_TOKEN"]["platform"], "GitHub")
+        self.assertEqual(by_label["GITHUB_TOKEN"]["value"], "ghp_env_token")
+        self.assertEqual(by_label["MISTRAL_API_KEY"]["value"], "m-env-123")
+        self.assertEqual(by_label["CUSTOM_THING"]["platform"], "Custom")
+        self.assertEqual(by_label["CUSTOM_THING"]["category"], "Other")
+
+    def test_20_import_rejects_invalid_inputs(self):
+        # Wrong vault password
+        res = self._post("/api/vault/import", {"password": "WrongPass999!", "payload": "OPENAI_API_KEY=x"})
+        self.assertFalse(res.get("ok"))
+        self.assertEqual(res.get("code"), "AUTH_FAILED")
+
+        # Empty payload
+        res = self._post("/api/vault/import", {"password": "NewSecretPassword888!", "payload": "   "})
+        self.assertEqual(res.get("code"), "INVALID_ARGUMENT")
+
+        # Invalid JSON / JSON without entries
+        res = self._post("/api/vault/import", {"password": "NewSecretPassword888!", "payload": "{broken"})
+        self.assertEqual(res.get("code"), "INVALID_ARGUMENT")
+        res = self._post("/api/vault/import", {"password": "NewSecretPassword888!", "payload": "{\"foo\": 1}"})
+        self.assertEqual(res.get("code"), "INVALID_ARGUMENT")
+
+        # Bad mode / non-text payload
+        res = self._post("/api/vault/import", {
+            "password": "NewSecretPassword888!",
+            "payload": "OPENAI_API_KEY=x",
+            "mode": "bogus",
+        })
+        self.assertEqual(res.get("code"), "INVALID_ARGUMENT")
+        res = self._post("/api/vault/import", {"password": "NewSecretPassword888!", "payload": 123})
+        self.assertEqual(res.get("code"), "INVALID_ARGUMENT")
+
+        # .env with no valid pairs
+        res = self._post("/api/vault/import", {
+            "password": "NewSecretPassword888!",
+            "payload": "# only a comment\nNOPE\n",
+        })
+        self.assertEqual(res.get("code"), "INVALID_ARGUMENT")
+
+        # Entries without values are rejected
+        res = self._post("/api/vault/import", {
+            "password": "NewSecretPassword888!",
+            "payload": "{\"entries\": [{\"platform\": \"X\"}]}",
+        })
+        self.assertEqual(res.get("code"), "INVALID_ARGUMENT")
+
+        # Encrypted export with wrong passphrase
+        export_path = Path(self.temp_dir) / "import_source.ncexport"
+        if export_path.exists():
+            res = self._post("/api/vault/import", {
+                "password": "NewSecretPassword888!",
+                "payload": export_path.read_text(encoding="utf-8"),
+                "passphrase": "WrongExportPassphrase!",
+            })
+            self.assertEqual(res.get("code"), "AUTH_FAILED")
+
+
+    def test_21_argon2id_default_and_legacy_vault_migration(self):
+        from src.server import (
+            SALT_BYTES,
+            VAULT_MAGIC,
+            derive_key,
+            encrypt,
+            migrate_vault,
+            unlock_vault,
+        )
+
+        # The server's vault is Argon2id by default and reports it via /api/status.
+        self.assertEqual(self.vault_file.read_bytes()[:4], VAULT_MAGIC)
+        with urllib.request.urlopen(f"{self.base_url}/api/status", timeout=5) as resp:
+            status = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(status.get("kdf"), "argon2id")
+
+        # Build a legacy PBKDF2 vault in an isolated directory and unlock it.
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_file = Path(tmp) / "legacy.enc"
+            salt = b"G" * SALT_BYTES
+            key = derive_key("LegacyPassword123!", salt)
+            payload = json.dumps({"entries": [{
+                "id": "legacy1",
+                "platform": "OpenAI",
+                "label": "Old",
+                "value": "sk-legacy",
+                "category": "AI",
+            }]})
+            legacy_file.write_bytes(salt + encrypt(payload, key))
+
+            with unittest.mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(legacy_file)}):
+                unlocked = unlock_vault("LegacyPassword123!")
+                self.assertTrue(unlocked.get("ok"), unlocked)
+                self.assertEqual(unlocked.get("kdf"), "pbkdf2-sha256")
+                self.assertTrue(unlocked.get("needs_upgrade"))
+                self.assertEqual(unlocked["data"]["entries"][0]["value"], "sk-legacy")
+
+                # Wrong password must not migrate the vault.
+                res = migrate_vault("WrongPassword123!")
+                self.assertEqual(res.get("code"), "AUTH_FAILED")
+                self.assertNotEqual(legacy_file.read_bytes()[:4], VAULT_MAGIC)
+
+                migrated = migrate_vault("LegacyPassword123!")
+                self.assertTrue(migrated.get("ok"), migrated)
+                self.assertTrue(migrated.get("migrated"))
+                self.assertEqual(migrated.get("kdf"), "argon2id")
+                self.assertEqual(legacy_file.read_bytes()[:4], VAULT_MAGIC)
+
+                # Data survives migration and the same password still unlocks.
+                after = unlock_vault("LegacyPassword123!")
+                self.assertTrue(after.get("ok"))
+                self.assertEqual(after.get("kdf"), "argon2id")
+                self.assertFalse(after.get("needs_upgrade"))
+                self.assertEqual(after["data"]["entries"][0]["value"], "sk-legacy")
+                self.assertEqual(unlock_vault("WrongPassword123!").get("code"), "AUTH_FAILED")
+
+                # Second migration is a no-op.
+                again = migrate_vault("LegacyPassword123!")
+                self.assertTrue(again.get("ok"))
+                self.assertFalse(again.get("migrated"))
+
+        # Unlocking the server vault reports Argon2id with no upgrade needed.
+        res = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
+        self.assertTrue(res.get("ok"))
+        self.assertEqual(res.get("kdf"), "argon2id")
+        self.assertFalse(res.get("needs_upgrade"))
+
+        # Changing the password keeps the Argon2id vault format.
+        res_change = self._post("/api/vault/change_password", {
+            "old_password": "NewSecretPassword888!",
+            "new_password": "NewSecretPassword888!",
+        })
+        self.assertTrue(res_change.get("ok"))
+        self.assertEqual(self.vault_file.read_bytes()[:4], VAULT_MAGIC)
+
+
 if __name__ == '__main__':
     unittest.main()

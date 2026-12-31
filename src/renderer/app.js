@@ -130,6 +130,54 @@ const vault = {
       passphrase: passphrase || '',
     });
   },
+  async importFile(pw, payload, mode = 'merge', passphrase = '') {
+    const inv = getTauriInvoke();
+    if (inv) {
+      try {
+        const res = await inv('import_vault', {
+          password: pw,
+          payload,
+          mode,
+          passphrase: passphrase || '',
+        });
+        return { ok: true, ...res };
+      } catch (e) {
+        return { ok: false, error: errorMessage(e) };
+      }
+    }
+    return api.post('/api/vault/import', {
+      password: pw,
+      payload,
+      mode,
+      passphrase: passphrase || '',
+    });
+  },
+  async migrate(pw) {
+    const inv = getTauriInvoke();
+    if (inv) {
+      try {
+        const res = await inv('migrate_vault', { password: pw });
+        return { ok: true, ...res };
+      } catch (e) {
+        return { ok: false, error: errorMessage(e) };
+      }
+    }
+    return api.post('/api/vault/migrate', { password: pw });
+  },
+  async kdf() {
+    const inv = getTauriInvoke();
+    if (inv) {
+      try {
+        const kdf = await inv('vault_kdf');
+        return { ok: true, kdf };
+      } catch (e) {
+        return { ok: false, error: errorMessage(e) };
+      }
+    }
+    const res = await api.get('/api/status').catch(() => null);
+    if (res && typeof res.kdf === 'string') return { ok: true, kdf: res.kdf };
+    return { ok: false, error: (res && res.error) || 'Unknown KDF' };
+  },
   async getPath() {
     const inv = getTauriInvoke();
     if (inv) {
@@ -505,6 +553,7 @@ function enterApp() {
   renderCategories();
   renderKeys();
   loadVaultPath();
+  refreshKdfInfo();
   restartIdleTimer();
 }
 
@@ -985,6 +1034,7 @@ document.getElementById('btn-settings').addEventListener('click', () => {
   renderStrengthMeter(document.getElementById('settings-pw-strength'), '');
   document.getElementById('settings-error').textContent = '';
   document.getElementById('idle-timeout').value = String(getIdleTimeout());
+  refreshKdfInfo();
   openModal('modal-settings');
 });
 
@@ -1018,8 +1068,50 @@ document.getElementById('btn-change-pw').addEventListener('click', async () => {
   if (!res.ok) { errEl.textContent = res.error; return; }
 
   masterPassword = newPw;
+  await refreshKdfInfo();
   closeModal('modal-settings');
   showToast('Master password changed successfully.', 'success');
+});
+
+const KDF_LABELS = {
+  argon2id: 'Argon2id (recommended)',
+  'pbkdf2-sha256': 'PBKDF2-HMAC-SHA256 (legacy)',
+};
+
+async function refreshKdfInfo() {
+  const label = document.getElementById('vault-kdf-display');
+  const btn = document.getElementById('btn-migrate-kdf');
+  const note = document.getElementById('vault-kdf-note');
+  if (!label || !btn) return;
+  const res = await vault.kdf();
+  if (!res.ok) {
+    label.textContent = 'Unknown';
+    btn.style.display = 'none';
+    if (note) note.textContent = 'Could not determine how this vault is encrypted.';
+    return;
+  }
+  const legacy = res.kdf !== 'argon2id';
+  label.textContent = KDF_LABELS[res.kdf] || res.kdf;
+  btn.style.display = legacy ? '' : 'none';
+  btn.disabled = false;
+  if (note) {
+    note.textContent = legacy
+      ? 'This vault uses the legacy key derivation function. Upgrade to Argon2id — your keys stay intact and only the vault file is re-encrypted.'
+      : 'Your vault is protected with Argon2id, the recommended memory-hard key derivation function.';
+  }
+}
+
+document.getElementById('btn-migrate-kdf').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-migrate-kdf');
+  btn.disabled = true;
+  const res = await vault.migrate(masterPassword);
+  if (!res.ok) {
+    btn.disabled = false;
+    showToast('Upgrade failed: ' + res.error, 'error');
+    return;
+  }
+  if (res.migrated) showToast('Vault upgraded to Argon2id.', 'success');
+  await refreshKdfInfo();
 });
 
 function syncExportFormat() {
@@ -1081,6 +1173,110 @@ async function loadVaultPath() {
   const p = await vault.getPath();
   document.getElementById('vault-path-display').textContent = p || '—';
 }
+
+// ─── Import ───────────────────────────────────────────────────────────────────
+let importFileText = null;
+
+function syncImportMode() {
+  const replace = document.getElementById('import-mode').value === 'replace';
+  const confirmWrap = document.getElementById('import-replace-confirm-wrap');
+  const confirmBox = document.getElementById('import-replace-confirm');
+  const submitBtn = document.getElementById('btn-confirm-import');
+  confirmWrap.style.display = replace ? '' : 'none';
+  if (!replace) confirmBox.checked = false;
+  submitBtn.disabled = replace && !confirmBox.checked;
+}
+
+document.getElementById('btn-import').addEventListener('click', () => {
+  importFileText = null;
+  document.getElementById('import-file').value = '';
+  document.getElementById('import-mode').value = 'merge';
+  document.getElementById('import-passphrase').value = '';
+  document.getElementById('import-passphrase-group').style.display = 'none';
+  document.getElementById('import-error').textContent = '';
+  document.getElementById('import-desc').textContent = 'Supports encrypted exports (.ncexport), Nutcracker JSON exports, and .env files (KEY=VALUE).';
+  syncImportMode();
+  openModal('modal-import');
+});
+
+document.getElementById('import-mode').addEventListener('change', syncImportMode);
+document.getElementById('import-replace-confirm').addEventListener('change', syncImportMode);
+
+document.getElementById('import-file').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  importFileText = null;
+  const desc = document.getElementById('import-desc');
+  const errEl = document.getElementById('import-error');
+  errEl.textContent = '';
+  if (!file) return;
+  try {
+    importFileText = await file.text();
+  } catch {
+    errEl.textContent = 'Could not read the selected file.';
+    return;
+  }
+  const trimmed = importFileText.replace(/^\uFEFF/, '').trim();
+  let hint = 'Unknown format';
+  let needsPassphrase = false;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && parsed.format === 'nutcracker-encrypted-export') {
+        hint = 'Encrypted export (.ncexport) — enter the export passphrase, or leave it blank if you used your master password.';
+        needsPassphrase = true;
+      } else if (parsed && Array.isArray(parsed.entries)) {
+        hint = `Nutcracker JSON export — ${parsed.entries.length} entr${parsed.entries.length === 1 ? 'y' : 'ies'} detected.`;
+      } else {
+        hint = 'Unrecognized JSON file.';
+      }
+    } catch {
+      hint = 'Invalid JSON file.';
+    }
+  } else if (trimmed) {
+    const pairs = trimmed.split(/\r?\n/).filter((line) => {
+      const s = line.trim();
+      return s && !s.startsWith('#') && s.includes('=');
+    }).length;
+    hint = `.env file — ${pairs} KEY=VALUE line${pairs === 1 ? '' : 's'} detected.`;
+  }
+  desc.textContent = hint;
+  document.getElementById('import-passphrase-group').style.display = needsPassphrase ? '' : 'none';
+});
+
+document.getElementById('btn-confirm-import').addEventListener('click', async () => {
+  const errEl = document.getElementById('import-error');
+  const mode = document.getElementById('import-mode').value;
+  const passphrase = document.getElementById('import-passphrase').value.trim();
+  const btn = document.getElementById('btn-confirm-import');
+  errEl.textContent = '';
+  if (!importFileText) {
+    errEl.textContent = 'Choose an import file first.';
+    return;
+  }
+  if (mode === 'replace' && !document.getElementById('import-replace-confirm').checked) {
+    errEl.textContent = 'Confirm that replacing will discard existing keys.';
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const res = await vault.importFile(masterPassword, importFileText, mode, passphrase);
+    if (!res.ok) {
+      errEl.textContent = res.error || 'Import failed.';
+      return;
+    }
+    const unlocked = await vault.unlock(masterPassword);
+    if (unlocked.ok) {
+      vaultData = unlocked.data;
+      renderCategories();
+      renderKeys();
+    }
+    closeModal('modal-import');
+    const skippedNote = res.skipped ? ` (${res.skipped} skipped)` : '';
+    showToast(`Imported ${res.imported} key${res.imported === 1 ? '' : 's'}${skippedNote}.`, 'success');
+  } finally {
+    syncImportMode();
+  }
+});
 
 // ─── Boot ─────────────────────────────────────────────────────────────────────
 ['pointerdown', 'wheel'].forEach((evt) => {

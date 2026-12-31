@@ -17,7 +17,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use nutcracker::crypto::{
-    decrypt, derive_key, encrypt, VaultError, NONCE_BYTES, PBKDF2_ITERS, SALT_BYTES,
+    decrypt, derive_key, derive_vault_key, encrypt, new_argon2_vault_blob, parse_vault,
+    reencode_vault, VaultError, NONCE_BYTES, PBKDF2_ITERS, SALT_BYTES,
 };
 use rand::RngCore;
 use serde_json::Value;
@@ -155,17 +156,8 @@ fn create_vault(password: String) -> Result<(), VaultError> {
             "Vault already exists. Unlock it instead of creating a new one.",
         ));
     }
-    let mut salt = [0u8; SALT_BYTES];
-    rand::thread_rng().fill_bytes(&mut salt);
-
-    let key = derive_key(&password, &salt);
     let empty_payload = Zeroizing::new(serde_json::json!({ "entries": [] }).to_string());
-    let encrypted = encrypt(&empty_payload, &key)?;
-
-    let mut full_blob = Vec::with_capacity(SALT_BYTES + encrypted.len());
-    full_blob.extend_from_slice(&salt);
-    full_blob.extend_from_slice(&encrypted);
-
+    let full_blob = new_argon2_vault_blob(&password, &empty_payload)?;
     write_vault_file_to(&vault_path, &full_blob, true)
 }
 
@@ -181,13 +173,9 @@ fn unlock_vault(password: String) -> Result<Value, VaultError> {
         return Err(VaultError::not_found("Vault file not found."));
     }
     let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
-    if raw.len() < SALT_BYTES + NONCE_BYTES + 16 {
-        return Err(VaultError::corrupted("Corrupted vault file (too short)"));
-    }
-
-    let (salt, blob) = raw.split_at(SALT_BYTES);
-    let key = derive_key(&password, salt);
-    let text = Zeroizing::new(decrypt(blob, &key)?);
+    let parsed = parse_vault(&raw)?;
+    let key = derive_vault_key(&password, &parsed)?;
+    let text = Zeroizing::new(decrypt(parsed.blob, &key)?);
 
     serde_json::from_str(&text)
         .map_err(|e| VaultError::corrupted(format!("Failed to parse vault JSON: {}", e)))
@@ -205,17 +193,13 @@ fn save_vault(password: String, data: Value) -> Result<(), VaultError> {
         return Err(VaultError::not_found("Vault file not found."));
     }
     let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
-    if raw.len() < SALT_BYTES + NONCE_BYTES + 16 {
-        return Err(VaultError::corrupted("Corrupted vault file"));
-    }
-
-    let (salt, existing_blob) = raw.split_at(SALT_BYTES);
-    let key = derive_key(&password, salt);
+    let parsed = parse_vault(&raw)?;
+    let key = derive_vault_key(&password, &parsed)?;
     // Verify the supplied password against the existing ciphertext before
     // overwriting; otherwise a wrong password would silently re-key the vault
     // and permanently lock the user out.
     let _ = Zeroizing::new(
-        decrypt(existing_blob, &key)
+        decrypt(parsed.blob, &key)
             .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
     );
     let payload = Zeroizing::new(
@@ -223,11 +207,7 @@ fn save_vault(password: String, data: Value) -> Result<(), VaultError> {
     );
     let encrypted = encrypt(&payload, &key)?;
 
-    let mut full_blob = Vec::with_capacity(SALT_BYTES + encrypted.len());
-    full_blob.extend_from_slice(salt);
-    full_blob.extend_from_slice(&encrypted);
-
-    write_vault_file(&full_blob)
+    write_vault_file(&reencode_vault(&parsed, &encrypted))
 }
 
 #[tauri::command]
@@ -250,26 +230,15 @@ fn change_password(old_password: String, new_password: String) -> Result<(), Vau
         return Err(VaultError::not_found("Vault file not found."));
     }
     let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
-    if raw.len() < SALT_BYTES + NONCE_BYTES + 16 {
-        return Err(VaultError::corrupted("Corrupted vault file"));
-    }
-
-    let (old_salt, old_blob) = raw.split_at(SALT_BYTES);
-    let old_key = derive_key(&old_password, old_salt);
+    let parsed = parse_vault(&raw)?;
+    let old_key = derive_vault_key(&old_password, &parsed)?;
     let text = Zeroizing::new(
-        decrypt(old_blob, &old_key)
+        decrypt(parsed.blob, &old_key)
             .map_err(|_| VaultError::auth_failed("Wrong current password."))?,
     );
 
-    let mut new_salt = [0u8; SALT_BYTES];
-    rand::thread_rng().fill_bytes(&mut new_salt);
-    let new_key = derive_key(&new_password, &new_salt);
-    let encrypted = encrypt(&text, &new_key)?;
-
-    let mut full_blob = Vec::with_capacity(SALT_BYTES + encrypted.len());
-    full_blob.extend_from_slice(&new_salt);
-    full_blob.extend_from_slice(&encrypted);
-
+    // Changing the password always writes the latest Argon2id vault format.
+    let full_blob = new_argon2_vault_blob(&new_password, &text)?;
     write_vault_file(&full_blob)
 }
 
@@ -297,14 +266,11 @@ fn export_vault(
         return Err(VaultError::not_found("Vault file not found."));
     }
     let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
-    if raw.len() < SALT_BYTES + NONCE_BYTES + 16 {
-        return Err(VaultError::corrupted("Corrupted vault file"));
-    }
-
-    let (salt, blob) = raw.split_at(SALT_BYTES);
-    let key = derive_key(&password, salt);
+    let parsed = parse_vault(&raw)?;
+    let key = derive_vault_key(&password, &parsed)?;
     let text = Zeroizing::new(
-        decrypt(blob, &key).map_err(|_| VaultError::auth_failed("Wrong master password."))?,
+        decrypt(parsed.blob, &key)
+            .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
     );
 
     // A blank passphrase reuses the already-verified master password.
@@ -356,6 +322,108 @@ fn export_vault(
     file.write_all(output.as_bytes())
         .map_err(|e| VaultError::internal(e.to_string()))?;
     Ok(())
+}
+
+#[tauri::command]
+fn import_vault(
+    password: String,
+    payload: String,
+    mode: Option<String>,
+    passphrase: Option<String>,
+) -> Result<Value, VaultError> {
+    let _guard = lock_vault();
+    let password = Zeroizing::new(password);
+    let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
+    let mode = mode.unwrap_or_else(|| "merge".to_string());
+    if password.is_empty() {
+        return Err(VaultError::invalid_argument("Password required"));
+    }
+    if mode != "merge" && mode != "replace" {
+        return Err(VaultError::invalid_argument(
+            "Import mode must be \"merge\" or \"replace\".",
+        ));
+    }
+    let vault_path = get_vault_file_path()?;
+    if !vault_path.exists() {
+        return Err(VaultError::not_found("Vault file not found."));
+    }
+    let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
+    let parsed = parse_vault(&raw)?;
+    let key = derive_vault_key(&password, &parsed)?;
+    let text = Zeroizing::new(
+        decrypt(parsed.blob, &key)
+            .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
+    );
+    let mut current: Value = serde_json::from_str(&text)
+        .map_err(|e| VaultError::corrupted(format!("Failed to parse vault JSON: {}", e)))?;
+    let existing = current
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let (format, imported, invalid) =
+        nutcracker::import::parse_import(&payload, &password, &passphrase)?;
+    let (entries, imported_count, duplicates) =
+        nutcracker::import::apply_import(&existing, imported, &mode);
+
+    if let Some(obj) = current.as_object_mut() {
+        obj.insert("entries".to_string(), Value::Array(entries.clone()));
+    } else {
+        return Err(VaultError::corrupted("Corrupted vault payload."));
+    }
+    let payload_json = Zeroizing::new(
+        serde_json::to_string(&current).map_err(|e| VaultError::internal(e.to_string()))?,
+    );
+    let encrypted = encrypt(&payload_json, &key)?;
+    write_vault_file(&reencode_vault(&parsed, &encrypted))?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "format": format,
+        "mode": mode,
+        "imported": imported_count,
+        "skipped": duplicates + invalid,
+        "total": entries.len(),
+    }))
+}
+
+#[tauri::command]
+fn migrate_vault(password: String) -> Result<Value, VaultError> {
+    let _guard = lock_vault();
+    let password = Zeroizing::new(password);
+    if password.is_empty() {
+        return Err(VaultError::invalid_argument("Password required"));
+    }
+    let vault_path = get_vault_file_path()?;
+    if !vault_path.exists() {
+        return Err(VaultError::not_found("Vault file not found."));
+    }
+    let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
+    let parsed = parse_vault(&raw)?;
+    if parsed.kdf == "argon2id" {
+        return Ok(serde_json::json!({ "ok": true, "migrated": false, "kdf": "argon2id" }));
+    }
+    let old_key = derive_vault_key(&password, &parsed)?;
+    let text = Zeroizing::new(
+        decrypt(parsed.blob, &old_key)
+            .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
+    );
+    let full_blob = new_argon2_vault_blob(&password, &text)?;
+    write_vault_file(&full_blob)?;
+    Ok(serde_json::json!({ "ok": true, "migrated": true, "kdf": "argon2id" }))
+}
+
+#[tauri::command]
+fn vault_kdf() -> Result<String, VaultError> {
+    let _guard = lock_vault();
+    let vault_path = get_vault_file_path()?;
+    if !vault_path.exists() {
+        return Err(VaultError::not_found("Vault file not found."));
+    }
+    let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
+    let parsed = parse_vault(&raw)?;
+    Ok(parsed.kdf.to_string())
 }
 
 #[tauri::command]
@@ -542,6 +610,9 @@ fn main() {
             save_vault,
             change_password,
             export_vault,
+            import_vault,
+            migrate_vault,
+            vault_kdf,
             get_vault_path,
         ])
         .run(tauri::generate_context!())
@@ -965,6 +1036,219 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("concurrent_"));
+
+        match original_file {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
+        match original_dir {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_DIR", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_import_vault_command_formats_and_modes() {
+        let _guard = lock_env();
+        let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("nutcracker_import_test_{}", rand::random::<u32>()));
+        let vault_path = temp_dir.join("vault.enc");
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &vault_path);
+
+        create_vault("ImportPass123!".to_string()).expect("create_vault failed");
+        save_vault(
+            "ImportPass123!".to_string(),
+            serde_json::json!({
+                "entries": [{
+                    "id": "e1", "platform": "OpenAI", "label": "Prod",
+                    "value": "sk-openai-1", "category": "AI"
+                }]
+            }),
+        )
+        .expect("save failed");
+
+        // 1. Import a .env payload in merge mode
+        let env_payload = "# comment\nOPENAI_API_KEY=sk-openai-1\nANTHROPIC_API_KEY=sk-ant-2\nexport GITHUB_TOKEN=ghp_3\nBROKEN\n";
+        let res = import_vault(
+            "ImportPass123!".to_string(),
+            env_payload.to_string(),
+            None,
+            None,
+        )
+        .expect("env import failed");
+        assert_eq!(res["format"], "env");
+        assert_eq!(res["imported"], 2); // duplicate OpenAI key skipped
+        assert_eq!(res["skipped"], 2); // duplicate + malformed line
+        assert_eq!(res["total"], 3);
+
+        let data = unlock_vault("ImportPass123!".to_string()).unwrap();
+        let entries = data["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(entries
+            .iter()
+            .any(|e| e["platform"] == "Anthropic" && e["value"] == "sk-ant-2"));
+        assert!(entries
+            .iter()
+            .any(|e| e["platform"] == "GitHub" && e["label"] == "GITHUB_TOKEN"));
+
+        // 2. Export encrypted, then import it back in replace mode with an independent passphrase
+        let export_path = temp_dir.join("backup.ncexport");
+        export_vault(
+            "ImportPass123!".to_string(),
+            Some(export_path.to_string_lossy().to_string()),
+            Some(true),
+            Some("ExportPass456!".to_string()),
+        )
+        .expect("export failed");
+        let envelope = fs::read_to_string(&export_path).unwrap();
+
+        // Wrong passphrase fails with AUTH_FAILED and leaves the vault untouched
+        let err = import_vault(
+            "ImportPass123!".to_string(),
+            envelope.clone(),
+            Some("replace".to_string()),
+            Some("WrongPass999!".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "AUTH_FAILED");
+
+        // Restore with replace mode using the correct passphrase
+        let res = import_vault(
+            "ImportPass123!".to_string(),
+            envelope.clone(),
+            Some("replace".to_string()),
+            Some("ExportPass456!".to_string()),
+        )
+        .expect("encrypted import failed");
+        assert_eq!(res["format"], "ncexport");
+        assert_eq!(res["imported"], 3);
+        assert_eq!(res["total"], 3);
+
+        // Importing the same encrypted export again in merge mode skips everything
+        let res = import_vault(
+            "ImportPass123!".to_string(),
+            envelope,
+            Some("merge".to_string()),
+            Some("ExportPass456!".to_string()),
+        )
+        .expect("merge import failed");
+        assert_eq!(res["imported"], 0);
+        assert_eq!(res["skipped"], 3);
+        assert_eq!(res["total"], 3);
+
+        // 3. Invalid inputs are rejected
+        assert_eq!(
+            import_vault("ImportPass123!".to_string(), "{bad".to_string(), None, None)
+                .unwrap_err()
+                .code(),
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            import_vault(
+                "ImportPass123!".to_string(),
+                "OPENAI_API_KEY=x".to_string(),
+                Some("bogus".to_string()),
+                None,
+            )
+            .unwrap_err()
+            .code(),
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            import_vault(
+                "WrongPass123!".to_string(),
+                "OPENAI_API_KEY=x".to_string(),
+                None,
+                None
+            )
+            .unwrap_err()
+            .code(),
+            "AUTH_FAILED"
+        );
+
+        match original_file {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
+        match original_dir {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_DIR", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_legacy_vault_unlock_and_argon2id_migration() {
+        let _guard = lock_env();
+        let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("nutcracker_legacy_test_{}", rand::random::<u32>()));
+        let vault_path = temp_dir.join("vault.enc");
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &vault_path);
+
+        // Write a legacy PBKDF2 vault (32-byte salt + blob, no header)
+        let salt = [0x77u8; SALT_BYTES];
+        let key = derive_key("LegacyPass123!", &salt);
+        let payload = r#"{"entries":[{"id":"legacy1","platform":"OpenAI","label":"Old","value":"sk-legacy","category":"AI"}]}"#;
+        let blob = encrypt(payload, &key).unwrap();
+        let mut legacy = Vec::with_capacity(SALT_BYTES + blob.len());
+        legacy.extend_from_slice(&salt);
+        legacy.extend_from_slice(&blob);
+        write_vault_file_to(&vault_path, &legacy, false).expect("legacy write failed");
+
+        assert_eq!(vault_kdf().unwrap(), "pbkdf2-sha256");
+        let data = unlock_vault("LegacyPass123!".to_string()).expect("legacy unlock failed");
+        assert_eq!(data["entries"][0]["value"], "sk-legacy");
+
+        // Wrong password must not migrate or modify the file
+        assert_eq!(
+            migrate_vault("WrongPass123!".to_string())
+                .unwrap_err()
+                .code(),
+            "AUTH_FAILED"
+        );
+        assert_ne!(&fs::read(&vault_path).unwrap()[..4], b"NCKV");
+
+        // Migration upgrades in place and preserves data
+        let res = migrate_vault("LegacyPass123!".to_string()).expect("migration failed");
+        assert_eq!(res["migrated"], true);
+        assert_eq!(res["kdf"], "argon2id");
+        assert_eq!(&fs::read(&vault_path).unwrap()[..4], b"NCKV");
+        assert_eq!(vault_kdf().unwrap(), "argon2id");
+
+        let after = unlock_vault("LegacyPass123!".to_string()).expect("unlock after migration");
+        assert_eq!(after["entries"][0]["value"], "sk-legacy");
+        assert_eq!(
+            unlock_vault("WrongPass123!".to_string())
+                .unwrap_err()
+                .code(),
+            "AUTH_FAILED"
+        );
+
+        // Second migration is a no-op
+        let again = migrate_vault("LegacyPass123!".to_string()).expect("second migration");
+        assert_eq!(again["migrated"], false);
+
+        // Changing the password on a legacy vault also upgrades it to Argon2id
+        let legacy2_path = temp_dir.join("legacy2.enc");
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &legacy2_path);
+        write_vault_file_to(&legacy2_path, &legacy, false).expect("legacy2 write failed");
+        assert_eq!(vault_kdf().unwrap(), "pbkdf2-sha256");
+        change_password(
+            "LegacyPass123!".to_string(),
+            "NewLegacyPass456!".to_string(),
+        )
+        .expect("change password on legacy vault failed");
+        assert_eq!(&fs::read(&legacy2_path).unwrap()[..4], b"NCKV");
+        assert_eq!(vault_kdf().unwrap(), "argon2id");
+        let rotated = unlock_vault("NewLegacyPass456!".to_string()).expect("unlock rotated");
+        assert_eq!(rotated["entries"][0]["value"], "sk-legacy");
 
         match original_file {
             Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),

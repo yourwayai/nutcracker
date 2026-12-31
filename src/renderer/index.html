@@ -284,6 +284,13 @@
         </div>
         <hr class="divider" />
         <div class="settings-section">
+          <h4>Vault Encryption</h4>
+          <p class="settings-desc" id="vault-kdf-note">Checking key derivation…</p>
+          <p class="settings-desc"><strong id="vault-kdf-display">—</strong></p>
+          <button class="btn btn-ghost" id="btn-migrate-kdf" style="display:none">Upgrade to Argon2id</button>
+        </div>
+        <hr class="divider" />
+        <div class="settings-section">
           <h4>Auto-lock</h4>
           <p class="settings-desc">Lock the vault automatically after a period of inactivity.</p>
           <div class="form-group">
@@ -302,6 +309,12 @@
           <h4>Export</h4>
           <p class="settings-desc">Export all your API keys as plain JSON or an AES-256-GCM encrypted file. Keep it secure!</p>
           <button class="btn btn-ghost" id="btn-export">Export vault…</button>
+        </div>
+        <hr class="divider" />
+        <div class="settings-section">
+          <h4>Import</h4>
+          <p class="settings-desc">Restore from an encrypted export (.ncexport), a Nutcracker JSON export, or import keys from a .env file.</p>
+          <button class="btn btn-ghost" id="btn-import">Import keys…</button>
         </div>
         <hr class="divider" />
         <div class="settings-section">
@@ -348,6 +361,45 @@
       <div class="modal-footer">
         <button class="btn btn-ghost" data-modal="modal-export">Cancel</button>
         <button class="btn btn-primary" id="btn-confirm-export">Export</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import Modal -->
+  <div class="modal-overlay" id="modal-import" style="display:none">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>Import Keys</h3>
+        <button class="close-btn" data-modal="modal-import">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="import-file">Import file</label>
+          <input type="file" id="import-file" accept=".ncexport,.json,.env,.txt" />
+        </div>
+        <p class="settings-desc" id="import-desc">Supports encrypted exports (.ncexport), Nutcracker JSON exports, and .env files (KEY=VALUE).</p>
+        <div class="form-group">
+          <label for="import-mode">Mode</label>
+          <select id="import-mode">
+            <option value="merge" selected>Merge — add new keys, skip duplicates</option>
+            <option value="replace">Replace — replace all existing keys</option>
+          </select>
+        </div>
+        <div class="form-group" id="import-replace-confirm-wrap" style="display:none">
+          <label class="checkbox-label">
+            <input type="checkbox" id="import-replace-confirm" />
+            I understand this replaces all existing keys
+          </label>
+        </div>
+        <div class="form-group" id="import-passphrase-group" style="display:none">
+          <label for="import-passphrase">Export passphrase</label>
+          <input type="password" id="import-passphrase" placeholder="Leave blank if exported with your master password" autocomplete="off" />
+        </div>
+        <div class="modal-error" id="import-error"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-modal="modal-import">Cancel</button>
+        <button class="btn btn-primary" id="btn-confirm-import">Import</button>
       </div>
     </div>
   </div>

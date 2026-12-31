@@ -2,12 +2,30 @@ use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
 };
+use argon2::{Algorithm, Argon2, Params, Version};
 use rand::RngCore;
 use zeroize::{Zeroize, Zeroizing};
 
 pub const SALT_BYTES: usize = 32;
 pub const NONCE_BYTES: usize = 12;
 pub const PBKDF2_ITERS: u32 = 310_000;
+
+/// Vault format v2: "NCKV" magic + version + KDF id + params + salt, followed
+/// by the AES-256-GCM blob (nonce || ciphertext || tag). Legacy vaults have no
+/// header (32-byte salt || blob) and always use PBKDF2-HMAC-SHA256.
+pub const VAULT_MAGIC: &[u8; 4] = b"NCKV";
+pub const VAULT_FORMAT_V2: u8 = 2;
+pub const KDF_ARGON2ID: u8 = 1;
+pub const V2_HEADER_LEN: usize = 52;
+pub const ARGON2_M_COST: u32 = 19_456; // KiB (19 MiB, OWASP minimum recommendation)
+pub const ARGON2_T_COST: u32 = 2;
+pub const ARGON2_P_COST: u32 = 1;
+pub const ARGON2_M_MIN: u32 = 8 * 1024;
+pub const ARGON2_M_MAX: u32 = 4 * 1024 * 1024;
+pub const ARGON2_T_MIN: u32 = 1;
+pub const ARGON2_T_MAX: u32 = 20;
+pub const ARGON2_P_MIN: u32 = 1;
+pub const ARGON2_P_MAX: u32 = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VaultError {
@@ -97,6 +115,142 @@ pub fn derive_key(password: &str, salt: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut key = Zeroizing::new([0u8; 32]);
     pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password.as_bytes(), salt, PBKDF2_ITERS, key.as_mut());
     key
+}
+
+/// Derive a 256-bit key with Argon2id (v1.3). Mirrors `derive_key_argon2` in
+/// src/server.py; identical password/salt/params produce identical keys.
+pub fn derive_key_argon2(
+    password: &str,
+    salt: &[u8],
+    m_cost: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    let params = Params::new(m_cost, t_cost, p_cost, Some(32))
+        .map_err(|e| VaultError::internal(e.to_string()))?;
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut key = Zeroizing::new([0u8; 32]);
+    argon
+        .hash_password_into(password.as_bytes(), salt, key.as_mut())
+        .map_err(|e| VaultError::internal(e.to_string()))?;
+    Ok(key)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParsedVault<'a> {
+    pub version: u8,
+    pub kdf: &'static str,
+    pub m_cost: u32,
+    pub t_cost: u32,
+    pub p_cost: u32,
+    pub salt: &'a [u8],
+    pub blob: &'a [u8],
+}
+
+/// Detect the vault format from its bytes without deriving a key.
+pub fn parse_vault(raw: &[u8]) -> Result<ParsedVault<'_>, VaultError> {
+    if raw.len() >= 4 && &raw[..4] == VAULT_MAGIC {
+        if raw.len() < V2_HEADER_LEN + NONCE_BYTES + 16 {
+            return Err(VaultError::corrupted("Corrupted vault file (too short)."));
+        }
+        let version = raw[4];
+        let kdf_id = raw[5];
+        if version != VAULT_FORMAT_V2 || kdf_id != KDF_ARGON2ID {
+            return Err(VaultError::corrupted("Unsupported vault format or KDF."));
+        }
+        let m_cost = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]);
+        let t_cost = u32::from_be_bytes([raw[12], raw[13], raw[14], raw[15]]);
+        let p_cost = u32::from_be_bytes([raw[16], raw[17], raw[18], raw[19]]);
+        if !(ARGON2_M_MIN..=ARGON2_M_MAX).contains(&m_cost)
+            || !(ARGON2_T_MIN..=ARGON2_T_MAX).contains(&t_cost)
+            || !(ARGON2_P_MIN..=ARGON2_P_MAX).contains(&p_cost)
+        {
+            return Err(VaultError::corrupted("Unsupported Argon2id parameters."));
+        }
+        Ok(ParsedVault {
+            version: 2,
+            kdf: "argon2id",
+            m_cost,
+            t_cost,
+            p_cost,
+            salt: &raw[20..V2_HEADER_LEN],
+            blob: &raw[V2_HEADER_LEN..],
+        })
+    } else {
+        if raw.len() < SALT_BYTES + NONCE_BYTES + 16 {
+            return Err(VaultError::corrupted("Corrupted vault file (too short)."));
+        }
+        Ok(ParsedVault {
+            version: 1,
+            kdf: "pbkdf2-sha256",
+            m_cost: 0,
+            t_cost: 0,
+            p_cost: 0,
+            salt: &raw[..SALT_BYTES],
+            blob: &raw[SALT_BYTES..],
+        })
+    }
+}
+
+pub fn derive_vault_key(
+    password: &str,
+    parsed: &ParsedVault<'_>,
+) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    if parsed.version == 2 {
+        derive_key_argon2(
+            password,
+            parsed.salt,
+            parsed.m_cost,
+            parsed.t_cost,
+            parsed.p_cost,
+        )
+    } else {
+        Ok(derive_key(password, parsed.salt))
+    }
+}
+
+/// Rebuild the full vault file bytes from a parsed header and a new blob,
+/// preserving the existing format (v2 header or legacy salt-prefixed blob).
+pub fn reencode_vault(parsed: &ParsedVault<'_>, blob: &[u8]) -> Vec<u8> {
+    if parsed.version == 2 {
+        let mut out = Vec::with_capacity(V2_HEADER_LEN + parsed.salt.len() + blob.len());
+        out.extend_from_slice(VAULT_MAGIC);
+        out.push(VAULT_FORMAT_V2);
+        out.push(KDF_ARGON2ID);
+        out.push(0);
+        out.push(0);
+        out.extend_from_slice(&parsed.m_cost.to_be_bytes());
+        out.extend_from_slice(&parsed.t_cost.to_be_bytes());
+        out.extend_from_slice(&parsed.p_cost.to_be_bytes());
+        out.extend_from_slice(parsed.salt);
+        out.extend_from_slice(blob);
+        out
+    } else {
+        let mut out = Vec::with_capacity(parsed.salt.len() + blob.len());
+        out.extend_from_slice(parsed.salt);
+        out.extend_from_slice(blob);
+        out
+    }
+}
+
+/// Encrypt a payload into a fresh Argon2id vault file (new salt, default params).
+pub fn new_argon2_vault_blob(password: &str, plaintext: &str) -> Result<Vec<u8>, VaultError> {
+    let mut salt = [0u8; SALT_BYTES];
+    rand::thread_rng().fill_bytes(&mut salt);
+    let key = derive_key_argon2(password, &salt, ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST)?;
+    let blob = encrypt(plaintext, &key)?;
+    let mut out = Vec::with_capacity(V2_HEADER_LEN + SALT_BYTES + blob.len());
+    out.extend_from_slice(VAULT_MAGIC);
+    out.push(VAULT_FORMAT_V2);
+    out.push(KDF_ARGON2ID);
+    out.push(0);
+    out.push(0);
+    out.extend_from_slice(&ARGON2_M_COST.to_be_bytes());
+    out.extend_from_slice(&ARGON2_T_COST.to_be_bytes());
+    out.extend_from_slice(&ARGON2_P_COST.to_be_bytes());
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&blob);
+    Ok(out)
 }
 
 pub fn encrypt(plaintext: &str, key: &[u8; 32]) -> Result<Vec<u8>, VaultError> {
@@ -297,6 +451,86 @@ mod tests {
         password.zeroize();
         assert!(password.is_empty());
         assert_eq!(password.len(), 0);
+    }
+
+    #[test]
+    fn test_argon2id_fixed_vector() {
+        let salt = [0x55u8; SALT_BYTES];
+        let key = derive_key_argon2(
+            "CrossPlatformPassword2026!",
+            &salt,
+            ARGON2_M_COST,
+            ARGON2_T_COST,
+            ARGON2_P_COST,
+        )
+        .unwrap();
+        // Shared with test_argon2id_fixed_vector in tests/test_crypto.py
+        let expected: [u8; 32] = [
+            0x28, 0x44, 0x29, 0xcc, 0xb6, 0xfa, 0xfc, 0xce, 0xf2, 0xb6, 0xd4, 0x22, 0x27, 0xdd,
+            0x3b, 0xfe, 0x67, 0x80, 0x4f, 0xf9, 0x15, 0x5d, 0x17, 0x00, 0x5d, 0x3e, 0x34, 0x99,
+            0xd0, 0x8e, 0x01, 0x31,
+        ];
+        assert_eq!(
+            &*key, &expected,
+            "argon2id key must match the Python fixed vector"
+        );
+
+        let other = derive_key_argon2(
+            "another-password",
+            &salt,
+            ARGON2_M_COST,
+            ARGON2_T_COST,
+            ARGON2_P_COST,
+        )
+        .unwrap();
+        assert_ne!(&*key, &*other);
+    }
+
+    #[test]
+    fn test_vault_format_v2_and_legacy_parsing() {
+        let blob = new_argon2_vault_blob("VaultFormatPass123!", r#"{"entries":[]}"#).unwrap();
+        assert_eq!(&blob[..4], VAULT_MAGIC);
+        let parsed = parse_vault(&blob).unwrap();
+        assert_eq!(parsed.version, 2);
+        assert_eq!(parsed.kdf, "argon2id");
+        assert_eq!(parsed.m_cost, ARGON2_M_COST);
+        assert_eq!(parsed.t_cost, ARGON2_T_COST);
+        assert_eq!(parsed.p_cost, ARGON2_P_COST);
+        assert_eq!(reencode_vault(&parsed, parsed.blob), blob);
+        let key = derive_vault_key("VaultFormatPass123!", &parsed).unwrap();
+        assert_eq!(decrypt(parsed.blob, &key).unwrap(), r#"{"entries":[]}"#);
+        let wrong_key = derive_vault_key("WrongPass123!", &parsed).unwrap();
+        assert!(decrypt(parsed.blob, &wrong_key).is_err());
+
+        // Legacy PBKDF2 vault: 32-byte salt + blob
+        let salt = [0x77u8; SALT_BYTES];
+        let legacy_key = derive_key("LegacyPass123!", &salt);
+        let legacy_blob = encrypt(r#"{"entries":[]}"#, &legacy_key).unwrap();
+        let mut legacy = Vec::new();
+        legacy.extend_from_slice(&salt);
+        legacy.extend_from_slice(&legacy_blob);
+        let legacy_parsed = parse_vault(&legacy).unwrap();
+        assert_eq!(legacy_parsed.version, 1);
+        assert_eq!(legacy_parsed.kdf, "pbkdf2-sha256");
+        assert_eq!(reencode_vault(&legacy_parsed, legacy_parsed.blob), legacy);
+
+        // Truncated / unsupported headers are rejected
+        assert_eq!(
+            parse_vault(&blob[..60]).unwrap_err().code(),
+            "VAULT_CORRUPTED"
+        );
+        let mut bad_version = blob.clone();
+        bad_version[4] = 9;
+        assert_eq!(
+            parse_vault(&bad_version).unwrap_err().code(),
+            "VAULT_CORRUPTED"
+        );
+        let mut bad_params = blob.clone();
+        bad_params[8..12].copy_from_slice(&1u32.to_be_bytes());
+        assert_eq!(
+            parse_vault(&bad_params).unwrap_err().code(),
+            "VAULT_CORRUPTED"
+        );
     }
 
     #[test]

@@ -519,6 +519,8 @@ input:focus, textarea:focus { border-color: var(--accent); }
 .settings-section { margin-bottom: 20px; }
 .settings-section h4 { font-size: 14px; font-weight: 700; margin-bottom: 12px; }
 .settings-desc { color: var(--text2); font-size: 13px; margin-bottom: 12px; line-height: 1.5; }
+.checkbox-label { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--text2); cursor: pointer; line-height: 1.4; }
+.checkbox-label input[type="checkbox"] { margin-top: 2px; flex-shrink: 0; }
 .divider { border: none; border-top: 1px solid var(--border); margin: 20px 0; }
 
 /* ── Toast ─────────────────────────────── */
