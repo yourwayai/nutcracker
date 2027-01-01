@@ -68,15 +68,15 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 
 ### 1. Prebuilt Packages (Direct Download)
 
-Installers for the latest release (**v0.5.0**) are built automatically by GitHub Actions on every `v*` tag and attached to GitHub Releases:
+Installers for the latest release (**v0.6.0**) are built automatically by GitHub Actions on every `v*` tag and attached to GitHub Releases:
 
 - **macOS (Apple Silicon / arm64)**:
-  - 📀 [Nutcracker-v0.5.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.dmg) — Drag into `Applications` to install.
-  - 📦 [Nutcracker-v0.5.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.zip) — Portable archive.
+  - 📀 [Nutcracker-v0.6.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/Nutcracker-v0.6.0-arm64.dmg) — Drag into `Applications` to install.
+  - 📦 [Nutcracker-v0.6.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/Nutcracker-v0.6.0-arm64.zip) — Portable archive.
 - **Linux (x86_64)**:
-  - 🐧 [nutcracker_0.5.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/nutcracker_0.5.0_amd64.deb) — `sudo dpkg -i nutcracker_0.5.0_amd64.deb`
-  - 📦 [Nutcracker-v0.5.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-linux-x86_64.tar.gz) — Portable binary with README and LICENSE.
-- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/SHA256SUMS.txt) — Checksums for all release assets. Verify with `shasum -a 256 -c SHA256SUMS.txt` (macOS) or `sha256sum -c SHA256SUMS.txt` (Linux). From the next release on, the checksum file is also signed keylessly by the release workflow and recorded in the Rekor transparency log:
+  - 🐧 [nutcracker_0.6.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/nutcracker_0.6.0_amd64.deb) — `sudo dpkg -i nutcracker_0.6.0_amd64.deb`
+  - 📦 [Nutcracker-v0.6.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/Nutcracker-v0.6.0-linux-x86_64.tar.gz) — Portable binary with README and LICENSE.
+- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/SHA256SUMS.txt) — Checksums for all release assets. Verify with `shasum -a 256 -c SHA256SUMS.txt` (macOS) or `sha256sum -c SHA256SUMS.txt` (Linux). Starting with v0.6.0, the release workflow also signs the checksum file keylessly and records the signature in the Rekor transparency log; when `SHA256SUMS.txt.sig` and `SHA256SUMS.txt.pem` are attached to the release, verify them with:
   ```bash
   cosign verify-blob \
     --certificate-identity https://github.com/yourwayai/nutcracker/.github/workflows/release.yml \

@@ -1,6 +1,6 @@
 [package]
 name = "nutcracker"
-version = "0.5.0"
+version = "0.6.0"
 description = "API Key Manager"
 homepage = "https://ntcrkr.app.tc/"
 edition = "2021"

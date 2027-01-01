@@ -70,15 +70,15 @@
 
 ### 1. 预编译安装包直接下载
 
-最新版本（**v0.5.0**）的安装包由 GitHub Actions 在推送 `v*` tag 时自动构建并上传至 GitHub Releases：
+最新版本（**v0.6.0**）的安装包由 GitHub Actions 在推送 `v*` tag 时自动构建并上传至 GitHub Releases：
 
 - **macOS（Apple Silicon / arm64）**：
-  - 📀 [Nutcracker-v0.5.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.dmg) — 打开后直接拖动到 `Applications` 即可安装。
-  - 📦 [Nutcracker-v0.5.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.zip) — 免安装便携压缩包。
+  - 📀 [Nutcracker-v0.6.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/Nutcracker-v0.6.0-arm64.dmg) — 打开后直接拖动到 `Applications` 即可安装。
+  - 📦 [Nutcracker-v0.6.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/Nutcracker-v0.6.0-arm64.zip) — 免安装便携压缩包。
 - **Linux（x86_64）**：
-  - 🐧 [nutcracker_0.5.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/nutcracker_0.5.0_amd64.deb) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.5.0_amd64.deb`
-  - 📦 [Nutcracker-v0.5.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-linux-x86_64.tar.gz) — 通用 Linux 便携包，内含可执行文件、README 与 LICENSE。
-- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/SHA256SUMS.txt) — 所有发布文件的校验和，可用 `shasum -a 256 -c SHA256SUMS.txt`（macOS）或 `sha256sum -c SHA256SUMS.txt`（Linux）校验。自下一个版本起，校验和文件还会由发布工作流做无密钥（keyless）签名并记录到 Rekor 透明日志：
+  - 🐧 [nutcracker_0.6.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/nutcracker_0.6.0_amd64.deb) — Debian / Ubuntu 用户：`sudo dpkg -i nutcracker_0.6.0_amd64.deb`
+  - 📦 [Nutcracker-v0.6.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/Nutcracker-v0.6.0-linux-x86_64.tar.gz) — 通用 Linux 便携包，内含可执行文件、README 与 LICENSE。
+- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/SHA256SUMS.txt) — 所有发布文件的校验和，可用 `shasum -a 256 -c SHA256SUMS.txt`（macOS）或 `sha256sum -c SHA256SUMS.txt`（Linux）校验。自 v0.6.0 起，发布工作流还会对校验和文件做无密钥（keyless）签名并记录到 Rekor 透明日志；若发布页附有 `SHA256SUMS.txt.sig` 与 `SHA256SUMS.txt.pem`，可这样验证：
   ```bash
   cosign verify-blob \
     --certificate-identity https://github.com/yourwayai/nutcracker/.github/workflows/release.yml \
