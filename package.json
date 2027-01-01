@@ -6,7 +6,8 @@
   "main": "src/server.py",
   "scripts": {
     "start": "python3 src/server.py",
-    "build": "mkdir -p dist && cp -r website/. dist/"
+    "build": "mkdir -p dist && cp -r website/. dist/",
+    "tauri": "tauri"
   },
   "keywords": [
     "api",
@@ -15,5 +16,8 @@
     "security"
   ],
   "author": "milong",
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
 }

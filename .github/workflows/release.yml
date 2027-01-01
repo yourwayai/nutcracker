@@ -11,16 +11,25 @@ on:
         required: true
         type: string
 
+# Read-only by default; each job grants only what it needs.
 permissions:
-  contents: write
+  contents: read
 
 env:
   TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
 
+# Third-party actions are pinned to the commit behind the listed tag, so a
+# moved tag cannot swap different code into the release build. To update one,
+# change the SHA and the comment together (git ls-remote <repo> <tag>^{}).
+# The Tauri CLI itself is an exact devDependency resolved by package-lock.json.
 jobs:
   build:
     name: Build (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write # build provenance attestation
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -35,20 +44,20 @@ jobs:
             bundles: deb
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
 
@@ -68,8 +77,44 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev
 
+      - name: Install Node dependencies (Tauri CLI from package-lock.json)
+        run: npm ci
+
+      # Signing and notarization only run once the repository secrets exist:
+      # APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD,
+      # APPLE_SIGNING_IDENTITY, and for notarization APPLE_ID, APPLE_PASSWORD,
+      # APPLE_TEAM_ID. Until then the step is skipped and builds stay unsigned.
+      - name: Import macOS signing certificate
+        if: runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          CERT_FILE=$(mktemp "$RUNNER_TEMP/certificate.XXXXXX.p12")
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(uuidgen)
+          # Temporary keychain for this job only; the runner is discarded afterwards.
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security default-keychain -s "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_FILE"
+          security import "$CERT_FILE" -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          rm -f "$CERT_FILE"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+      # Tauri signs when APPLE_SIGNING_IDENTITY is set and notarizes when the
+      # three APPLE_* credentials are set; with empty values it only builds.
       - name: Build Tauri app
-        run: npx --yes @tauri-apps/cli@^2 build --bundles ${{ matrix.bundles }}
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npm run tauri -- build --bundles ${{ matrix.bundles }}
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
@@ -99,19 +144,30 @@ jobs:
           ls -la release-assets
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: release-${{ matrix.artifact }}
           path: release-assets/*
           if-no-files-found: error
 
+      # Provenance ties the artifacts to this workflow and commit; valuable for
+      # downstream verification but never worth blocking a release over.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        continue-on-error: true
+        with:
+          subject-path: release-assets/*
+
   publish:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      id-token: write # keyless (sigstore) signing of the checksum file
     steps:
       - name: Download artifacts
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           path: artifacts
           merge-multiple: true
@@ -122,8 +178,20 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      # Keyless signature recorded in the public Rekor transparency log, so a
+      # tampered checksum file is detectable (`cosign verify-blob`, see README).
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+
+      - name: Sign checksums (keyless)
+        continue-on-error: true
+        run: |
+          cd artifacts
+          cosign sign-blob --yes SHA256SUMS.txt
+          ls -la SHA256SUMS.txt.sig SHA256SUMS.txt.pem
+
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ env.TAG_NAME }}
           name: Nutcracker ${{ env.TAG_NAME }}
