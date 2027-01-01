@@ -61,15 +61,22 @@ SALT_BYTES = 32
 NONCE_BYTES = 12
 PBKDF2_ITERS = 310_000
 PORT = get_configured_port()
-MIN_PASSWORD_LEN = 8
+MIN_PASSWORD_LEN = 10
 MAX_BODY_BYTES = 10 * 1024 * 1024
 EXPORT_FORMAT = 'nutcracker-encrypted-export'
 EXPORT_VERSION = 1
+# Snapshots written before destructive rewrites (<vault>.bak) are deleted once
+# they are older than this. Pruned opportunistically on unlock.
+BACKUP_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 # Vault format v2: "NCKV" magic + version + KDF id + params + salt, then the
 # AES-256-GCM blob (nonce || ciphertext || tag). Legacy vaults have no header
 # (32-byte salt || blob) and always use PBKDF2-HMAC-SHA256.
 VAULT_MAGIC = b'NCKV'
 VAULT_FORMAT_V2 = 2
+# Format v3 has the v2 header layout, authenticated as AES-GCM AAD, so a
+# tampered header (e.g. weakened Argon2id parameters) fails decryption instead
+# of being silently accepted.
+VAULT_FORMAT_LATEST = 3
 KDF_ARGON2ID = 1
 V2_HEADER_LEN = 52
 ARGON2_M_COST = 19_456  # KiB (19 MiB, OWASP minimum recommendation)
@@ -85,7 +92,8 @@ ARGON2_MAX_WORK = 2 * 1024 * 1024  # m_cost * t_cost cap (KiB passes; default = 
 # app.security.csp in src-tauri/tauri.conf.json.
 CSP_POLICY = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+    "img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; "
+    "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 )
 STATIC_EXTENSIONS = {'.css', '.js', '.png', '.ico', '.svg', '.jpg', '.jpeg', '.webp'}
 
@@ -119,7 +127,9 @@ def _vault_file_lock():
             pass
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX)
-    except Exception:
+    except Exception as e:
+        print(f'Warning: vault lock unavailable ({e}); continuing without the '
+              'cross-process lock.', file=sys.stderr, flush=True)
         if fd is not None:
             try:
                 os.close(fd)
@@ -154,14 +164,14 @@ def derive_key(password: str, salt: bytes) -> bytes:
     )
     return kdf.derive(password.encode('utf-8'))
 
-def encrypt(plaintext: str, key: bytes) -> bytes:
+def encrypt(plaintext: str, key: bytes, aad=None) -> bytes:
     nonce = secrets.token_bytes(12)
-    ct = AESGCM(key).encrypt(nonce, plaintext.encode('utf-8'), None)
+    ct = AESGCM(key).encrypt(nonce, plaintext.encode('utf-8'), aad)
     return nonce + ct  # nonce(12) + ciphertext+tag(len+16)
 
-def decrypt(blob: bytes, key: bytes) -> str:
+def decrypt(blob: bytes, key: bytes, aad=None) -> str:
     nonce, ct = blob[:12], blob[12:]
-    return AESGCM(key).decrypt(nonce, ct, None).decode('utf-8')
+    return AESGCM(key).decrypt(nonce, ct, aad).decode('utf-8')
 
 
 class VaultFormatError(Exception):
@@ -185,26 +195,40 @@ def derive_key_argon2(password: str, salt: bytes, m_cost: int = ARGON2_M_COST,
     )
 
 
+def _vault_header(version: int, m_cost: int, t_cost: int, p_cost: int, salt: bytes) -> bytes:
+    """Serialize a versioned vault header (format v2 or v3 layout)."""
+    return struct.pack(
+        '>4sBBBBIII', VAULT_MAGIC, version, KDF_ARGON2ID, 0, 0, m_cost, t_cost, p_cost
+    ) + salt
+
+
 def _parse_vault_bytes(raw: bytes) -> dict:
-    """Detect vault format and return its parameters without deriving a key."""
+    """Detect vault format and return its parameters without deriving a key.
+
+    Mirrors parse_vault in crypto.rs. Format v3 has the v2 header layout but
+    authenticates the header as AES-GCM AAD (``aad``), so a tampered header
+    (e.g. weakened Argon2id parameters) fails decryption instead of being
+    silently accepted.
+    """
     if len(raw) >= 4 and raw[:4] == VAULT_MAGIC:
         if len(raw) < V2_HEADER_LEN + NONCE_BYTES + 16:
             raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file (too short).')
         _, version, kdf_id, _, _, m_cost, t_cost, p_cost = struct.unpack('>4sBBBBIII', raw[:20])
-        if version != VAULT_FORMAT_V2 or kdf_id != KDF_ARGON2ID:
+        if version not in (VAULT_FORMAT_V2, VAULT_FORMAT_LATEST) or kdf_id != KDF_ARGON2ID:
             raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Unsupported vault format or KDF.')
         if not (ARGON2_M_MIN <= m_cost <= ARGON2_M_MAX) or not (ARGON2_T_MIN <= t_cost <= ARGON2_T_MAX) \
                 or not (ARGON2_P_MIN <= p_cost <= ARGON2_P_MAX) \
                 or m_cost * t_cost > ARGON2_MAX_WORK:
             raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Unsupported Argon2id parameters.')
         return {
-            'version': 2,
+            'version': version,
             'kdf': 'argon2id',
             'm_cost': m_cost,
             't_cost': t_cost,
             'p_cost': p_cost,
             'salt': raw[20:V2_HEADER_LEN],
             'blob': raw[V2_HEADER_LEN:],
+            'aad': raw[:V2_HEADER_LEN] if version == VAULT_FORMAT_LATEST else None,
         }
     if len(raw) < SALT_BYTES + NONCE_BYTES + 16:
         raise VaultFormatError(ErrorCode.VAULT_CORRUPTED, 'Corrupted vault file (too short).')
@@ -214,6 +238,7 @@ def _parse_vault_bytes(raw: bytes) -> dict:
         'iterations': PBKDF2_ITERS,
         'salt': raw[:SALT_BYTES],
         'blob': raw[SALT_BYTES:],
+        'aad': None,
     }
 
 
@@ -224,28 +249,44 @@ def _derive_vault_key(password: str, parsed: dict) -> bytes:
 
 
 def _encode_vault(parsed: dict, blob: bytes) -> bytes:
-    if parsed['version'] == 2:
-        header = struct.pack(
-            '>4sBBBBIII',
-            VAULT_MAGIC, VAULT_FORMAT_V2, KDF_ARGON2ID, 0, 0,
-            parsed['m_cost'], parsed['t_cost'], parsed['p_cost'],
-        )
-        return header + parsed['salt'] + blob
-    return parsed['salt'] + blob
+    """Rebuild the full vault file bytes for a blob encrypted for that same vault,
+    preserving its format (v3, v2 or legacy)."""
+    if parsed['version'] == 1:
+        return parsed['salt'] + blob
+    return _vault_header(
+        parsed['version'], parsed['m_cost'], parsed['t_cost'], parsed['p_cost'], parsed['salt']
+    ) + blob
+
+
+def _decrypt_vault_blob(parsed: dict, key: bytes) -> str:
+    """Decrypt the blob of a parsed vault with the AAD its format calls for."""
+    return decrypt(parsed['blob'], key, parsed.get('aad'))
+
+
+def _encrypt_vault_file(parsed: dict, key: bytes, text: str) -> bytes:
+    """Encrypt ``text`` and return the complete vault file bytes for ``parsed``.
+
+    Mirrors encrypt_vault_file in crypto.rs. Argon2id vaults are always written
+    in the latest format with the header authenticated as AAD (a v2 file is
+    upgraded here the first time it is saved); legacy PBKDF2 vaults keep their
+    headerless format until an explicit KDF upgrade or password change.
+    """
+    if parsed['version'] == 1:
+        return _encode_vault(parsed, encrypt(text, key))
+    header = _vault_header(
+        VAULT_FORMAT_LATEST, parsed['m_cost'], parsed['t_cost'], parsed['p_cost'], parsed['salt']
+    )
+    return header + encrypt(text, key, header)
 
 
 def _new_argon2_vault_blob(password: str, payload_text: str) -> bytes:
+    """Fresh Argon2id vault file: new salt, default params, latest format."""
     if not ARGON2_OK:
         raise RuntimeError('argon2-cffi is required to create or upgrade vaults to Argon2id.')
     salt = secrets.token_bytes(SALT_BYTES)
     key = derive_key_argon2(password, salt)
-    blob = encrypt(payload_text, key)
-    header = struct.pack(
-        '>4sBBBBIII',
-        VAULT_MAGIC, VAULT_FORMAT_V2, KDF_ARGON2ID, 0, 0,
-        ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST,
-    )
-    return header + salt + blob
+    header = _vault_header(VAULT_FORMAT_LATEST, ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST, salt)
+    return header + encrypt(payload_text, key, header)
 
 
 def current_vault_kdf():
@@ -253,6 +294,15 @@ def current_vault_kdf():
     try:
         raw = get_vault_file().read_bytes()
         return _parse_vault_bytes(raw)['kdf']
+    except Exception:
+        return None
+
+
+def current_vault_format():
+    """Return the format version of the on-disk vault (None if unreadable)."""
+    try:
+        raw = get_vault_file().read_bytes()
+        return _parse_vault_bytes(raw)['version']
     except Exception:
         return None
 
@@ -280,11 +330,16 @@ def _write_vault_bytes(blob: bytes, exclusive: bool = False, target=None):
     # (the final replace/link stays on the same filesystem).
     v_file = target if target is not None else get_vault_file()
     v_dir = v_file.parent
+    existed = v_dir.exists()
     v_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        v_dir.chmod(0o700)
-    except OSError:
-        pass
+    # Tighten only what we own: a directory created just now, or the default
+    # ~/.nutcracker. A user-chosen NUTCRACKER_VAULT_FILE / _DIR may point at a
+    # shared or synced folder whose permissions are not ours to change.
+    if not existed or v_dir == Path.home() / '.nutcracker':
+        try:
+            v_dir.chmod(0o700)
+        except OSError:
+            pass
     tmp_file = v_dir / f'.{v_file.name}.tmp.{secrets.token_hex(4)}'
     # Create the temp file with owner-only 0600 permissions from the start so
     # there is no window where another user could read the encrypted bytes.
@@ -313,16 +368,45 @@ def _write_vault_bytes(blob: bytes, exclusive: bool = False, target=None):
         raise
 
 
+def _backup_file() -> Path:
+    v_file = get_vault_file()
+    return v_file.with_name(v_file.name + '.bak')
+
+
 def _backup_vault_file():
     """Best-effort 0600 snapshot of the current vault before a destructive
     rewrite (password change, KDF migration, replace-mode import)."""
-    v_file = get_vault_file()
     try:
+        v_file = get_vault_file()
         if not v_file.exists():
             return
-        raw = v_file.read_bytes()
-        _write_vault_bytes(raw, target=v_file.with_name(v_file.name + '.bak'))
+        _write_vault_bytes(v_file.read_bytes(), target=_backup_file())
     except Exception:
+        pass
+
+
+def _retire_backup_file(blob: bytes):
+    """Replace the pre-rewrite snapshot with the freshly written vault once the
+    master password or KDF has changed, so the snapshot never outlives the
+    credentials it was encrypted with: a superseded password or the legacy KDF
+    must not keep unlocking a copy of the data. Deleted instead if it cannot be
+    rewritten."""
+    try:
+        _write_vault_bytes(blob, target=_backup_file())
+    except Exception:
+        try:
+            _backup_file().unlink()
+        except OSError:
+            pass
+
+
+def _prune_expired_backup():
+    """Best-effort removal of an expired snapshot; called on unlock."""
+    try:
+        bak = _backup_file()
+        if time.time() - bak.stat().st_mtime > BACKUP_MAX_AGE_SECONDS:
+            bak.unlink()
+    except OSError:
         pass
 
 
@@ -331,7 +415,9 @@ def create_vault(password: str) -> dict:
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
     if len(password) < MIN_PASSWORD_LEN:
-        return error_response(ErrorCode.INVALID_ARGUMENT, 'Password must be at least 8 characters.')
+        return error_response(
+            ErrorCode.INVALID_ARGUMENT, f'Password must be at least {MIN_PASSWORD_LEN} characters.'
+        )
     if vault_exists():
         return error_response(ErrorCode.ALREADY_EXISTS, 'Vault already exists. Unlock it instead of creating a new one.')
     if not ARGON2_OK:
@@ -377,6 +463,7 @@ def _derive_or_error(password: str, parsed: dict):
 def unlock_vault(password: str) -> dict:
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
+    _prune_expired_backup()
     parsed, err = _read_and_parse_vault()
     if err is not None:
         return err
@@ -384,7 +471,7 @@ def unlock_vault(password: str) -> dict:
     if err is not None:
         return err
     try:
-        text = decrypt(parsed['blob'], key)
+        text = _decrypt_vault_blob(parsed, key)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password or corrupted vault.')
     try:
@@ -395,7 +482,8 @@ def unlock_vault(password: str) -> dict:
         'ok': True,
         'data': data,
         'kdf': parsed['kdf'],
-        'needs_upgrade': parsed['kdf'] != 'argon2id',
+        'needs_upgrade': parsed['kdf'] != 'argon2id' or parsed['version'] < VAULT_FORMAT_LATEST,
+        'format': parsed['version'],
     }
 
 
@@ -418,12 +506,12 @@ def save_vault(password: str, data: dict) -> dict:
         # Verify the supplied password against the existing ciphertext before
         # overwriting, otherwise a wrong password would silently re-key the
         # vault and permanently lock the user out.
-        decrypt(parsed['blob'], key)
+        _decrypt_vault_blob(parsed, key)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
     try:
         text = json.dumps(data)
-        _write_vault_bytes(_encode_vault(parsed, encrypt(text, key)))
+        _write_vault_bytes(_encrypt_vault_file(parsed, key, text))
         return {'ok': True}
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
@@ -434,7 +522,10 @@ def change_password(old_pw: str, new_pw: str) -> dict:
     if not old_pw or not new_pw:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Both old and new passwords are required.')
     if len(new_pw) < MIN_PASSWORD_LEN:
-        return error_response(ErrorCode.INVALID_ARGUMENT, 'New password must be at least 8 characters.')
+        return error_response(
+            ErrorCode.INVALID_ARGUMENT,
+            f'New password must be at least {MIN_PASSWORD_LEN} characters.',
+        )
     if not ARGON2_OK:
         return error_response(ErrorCode.INTERNAL_ERROR, 'argon2-cffi is required to change passwords.')
     parsed, err = _read_and_parse_vault()
@@ -444,13 +535,16 @@ def change_password(old_pw: str, new_pw: str) -> dict:
     if err is not None:
         return err
     try:
-        text = decrypt(parsed['blob'], old_key)
+        text = _decrypt_vault_blob(parsed, old_key)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong current password.')
     try:
         # Changing the password always writes the latest Argon2id vault format.
         _backup_vault_file()
-        _write_vault_bytes(_new_argon2_vault_blob(new_pw, text))
+        blob = _new_argon2_vault_blob(new_pw, text)
+        _write_vault_bytes(blob)
+        # The snapshot was encrypted with the old password: replace it.
+        _retire_backup_file(blob)
         return {'ok': True}
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
@@ -466,19 +560,24 @@ def migrate_vault(password: str) -> dict:
     parsed, err = _read_and_parse_vault()
     if err is not None:
         return err
-    if parsed['kdf'] == 'argon2id':
-        return {'ok': True, 'migrated': False, 'kdf': 'argon2id'}
+    # v3: Upgrade legacy PBKDF2 vaults and v2 files (header not yet
+    # authenticated) alike; the current format is left untouched.
+    if parsed['version'] == VAULT_FORMAT_LATEST:
+        return {'ok': True, 'migrated': False, 'kdf': parsed['kdf'], 'format': VAULT_FORMAT_LATEST}
     old_key, err = _derive_or_error(password, parsed)
     if err is not None:
         return err
     try:
-        text = decrypt(parsed['blob'], old_key)
+        text = _decrypt_vault_blob(parsed, old_key)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
     try:
         _backup_vault_file()
-        _write_vault_bytes(_new_argon2_vault_blob(password, text))
-        return {'ok': True, 'migrated': True, 'kdf': 'argon2id'}
+        blob = _new_argon2_vault_blob(password, text)
+        _write_vault_bytes(blob)
+        # The snapshot still uses the legacy KDF: replace it.
+        _retire_backup_file(blob)
+        return {'ok': True, 'migrated': True, 'kdf': 'argon2id', 'format': VAULT_FORMAT_LATEST}
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
 
@@ -507,7 +606,10 @@ def export_vault(password: str, export_path: str, encrypted: bool = False, passp
     if not password:
         return error_response(ErrorCode.INVALID_ARGUMENT, 'Password required')
     if passphrase and len(passphrase) < MIN_PASSWORD_LEN:
-        return error_response(ErrorCode.INVALID_ARGUMENT, 'Export passphrase must be at least 8 characters.')
+        return error_response(
+            ErrorCode.INVALID_ARGUMENT,
+            f'Export passphrase must be at least {MIN_PASSWORD_LEN} characters.',
+        )
     parsed, err = _read_and_parse_vault()
     if err is not None:
         return err
@@ -515,7 +617,7 @@ def export_vault(password: str, export_path: str, encrypted: bool = False, passp
     if err is not None:
         return err
     try:
-        text = decrypt(parsed['blob'], key)
+        text = _decrypt_vault_blob(parsed, key)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
 
@@ -525,11 +627,23 @@ def export_vault(password: str, export_path: str, encrypted: bool = False, passp
             output = build_encrypted_export(text, passphrase or password)
         else:
             output = text
-        target = Path(export_path).expanduser().resolve()
+        # Resolve the parent but never the final component: a symbolic link
+        # planted at the export path must not redirect the (partly attacker-
+        # influenced) export onto any file this process can write.
+        target = Path(export_path).expanduser()
+        target = target.parent.resolve() / target.name
+        if target.is_symlink():
+            return error_response(
+                ErrorCode.INVALID_ARGUMENT, 'Export path is a symbolic link; choose a regular file path.'
+            )
         target.parent.mkdir(parents=True, exist_ok=True)
         # Exports contain either raw API keys or an encrypted payload: create
         # with owner-only 0600 permissions (and tighten pre-existing files).
-        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(
+            str(target),
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0),
+            0o600,
+        )
         try:
             os.fchmod(fd, 0o600)
         except OSError:
@@ -818,7 +932,7 @@ def import_vault(password: str, payload_text: str, mode: str = 'merge', passphra
     if err is not None:
         return err
     try:
-        text = decrypt(parsed['blob'], key)
+        text = _decrypt_vault_blob(parsed, key)
         current = json.loads(text)
     except Exception:
         return error_response(ErrorCode.AUTH_FAILED, 'Wrong master password.')
@@ -881,7 +995,7 @@ def import_vault(password: str, payload_text: str, mode: str = 'merge', passphra
         new_text = json.dumps(new_data)
         if mode == 'replace':
             _backup_vault_file()
-        _write_vault_bytes(_encode_vault(parsed, encrypt(new_text, key)))
+        _write_vault_bytes(_encrypt_vault_file(parsed, key, new_text))
     except Exception as e:
         return error_response(ErrorCode.INTERNAL_ERROR, str(e))
     return {
@@ -981,6 +1095,10 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         if path.suffix == '.html':
             self.send_header('Content-Security-Policy', CSP_POLICY)
+            # Browsers ignore `frame-ancestors` in a <meta> tag, so the page
+            # must not be framable: an attacker site could otherwise overlay
+            # the UI and trick clicks on Copy / Delete / Export.
+            self.send_header('X-Frame-Options', 'DENY')
         self.end_headers()
         self.wfile.write(content)
 
@@ -1020,6 +1138,7 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
                 'crypto_ok': CRYPTO_OK,
                 'argon2_ok': ARGON2_OK,
                 'kdf': current_vault_kdf(),
+                'format': current_vault_format(),
                 'port': actual_port,
             })
         else:
@@ -1100,10 +1219,6 @@ class NutcrackerHandler(http.server.BaseHTTPRequestHandler):
 
         elif path == '/api/vault/migrate':
             self.send_json(migrate_vault(req.get('password', '')))
-
-        elif path == '/api/app/quit':
-            self.send_json({'ok': True})
-            threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0))).start()
 
         else:
             self.send_json(error_response(ErrorCode.UNKNOWN_ENDPOINT, 'Unknown endpoint'), 404)

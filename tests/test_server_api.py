@@ -403,6 +403,10 @@ class TestServerAPI(unittest.TestCase):
         res_short_create = self._post("/api/vault/create", {"password": "short"})
         self.assertFalse(res_short_create.get("ok"))
         self.assertEqual(res_short_create.get("code"), "INVALID_ARGUMENT")
+        # The minimum is 10 characters: nine are rejected by the policy.
+        res_nine = self._post("/api/vault/create", {"password": "Abcdefgh1"})
+        self.assertEqual(res_nine.get("code"), "INVALID_ARGUMENT")
+        self.assertIn("at least 10", res_nine.get("error", ""))
 
         res_short_change = self._post("/api/vault/change_password", {
             "old_password": "NewSecretPassword888!",
@@ -612,11 +616,14 @@ class TestServerAPI(unittest.TestCase):
             self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
             self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
 
-        # HTML responses carry a CSP header and nosniff.
+        # HTML responses carry a CSP header and nosniff, and cannot be framed.
         with urllib.request.urlopen(f"{self.base_url}/", timeout=5) as resp:
             csp = resp.headers.get("Content-Security-Policy") or ""
             self.assertIn("default-src 'self'", csp)
             self.assertIn("script-src 'self'", csp)
+            self.assertIn("frame-ancestors 'none'", csp)
+            self.assertIn("object-src 'none'", csp)
+            self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
             self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
 
     def test_17_concurrent_saves_are_serialized(self):
@@ -819,8 +826,13 @@ class TestServerAPI(unittest.TestCase):
 
     def test_21_argon2id_default_and_legacy_vault_migration(self):
         from src.server import (
+            BACKUP_MAX_AGE_SECONDS,
             SALT_BYTES,
             VAULT_MAGIC,
+            _decrypt_vault_blob,
+            _derive_vault_key,
+            _parse_vault_bytes,
+            change_password,
             derive_key,
             encrypt,
             migrate_vault,
@@ -866,12 +878,14 @@ class TestServerAPI(unittest.TestCase):
                 self.assertEqual(migrated.get("kdf"), "argon2id")
                 self.assertEqual(legacy_file.read_bytes()[:4], VAULT_MAGIC)
 
-                # A 0600 snapshot of the legacy vault is kept before the rewrite.
+                # The snapshot taken before the rewrite is re-keyed: it holds the
+                # upgraded Argon2id vault, never a copy under the legacy KDF.
                 bak_file = Path(str(legacy_file) + ".bak")
                 self.assertTrue(bak_file.exists())
                 self.assertEqual(os.stat(bak_file).st_mode & 0o777, 0o600)
-                self.assertNotEqual(bak_file.read_bytes()[:4], VAULT_MAGIC)
-                self.assertEqual(bak_file.read_bytes(), legacy_bytes)
+                self.assertEqual(bak_file.read_bytes()[:4], VAULT_MAGIC)
+                self.assertEqual(bak_file.read_bytes(), legacy_file.read_bytes())
+                self.assertNotEqual(bak_file.read_bytes(), legacy_bytes)
 
                 # Data survives migration and the same password still unlocks.
                 after = unlock_vault("LegacyPassword123!")
@@ -886,6 +900,23 @@ class TestServerAPI(unittest.TestCase):
                 self.assertTrue(again.get("ok"))
                 self.assertFalse(again.get("migrated"))
 
+                # A password change re-encrypts the snapshot: the superseded
+                # password must not open it any more, the new one must.
+                rotated = change_password("LegacyPassword123!", "RotatedPassword456!")
+                self.assertTrue(rotated.get("ok"), rotated)
+                snapshot = _parse_vault_bytes(bak_file.read_bytes())
+                with self.assertRaises(Exception):
+                    _decrypt_vault_blob(snapshot, _derive_vault_key("LegacyPassword123!", snapshot))
+                kept = _decrypt_vault_blob(snapshot, _derive_vault_key("RotatedPassword456!", snapshot))
+                self.assertIn("sk-legacy", kept)
+
+                # Snapshots older than BACKUP_MAX_AGE_SECONDS are pruned on unlock.
+                stale = time.time() - BACKUP_MAX_AGE_SECONDS - 3600
+                os.utime(bak_file, (stale, stale))
+                pruned = unlock_vault("RotatedPassword456!")
+                self.assertTrue(pruned.get("ok"), pruned)
+                self.assertFalse(bak_file.exists())
+
         # Unlocking the server vault reports Argon2id with no upgrade needed.
         res = self._post("/api/vault/unlock", {"password": "NewSecretPassword888!"})
         self.assertTrue(res.get("ok"))
@@ -899,10 +930,11 @@ class TestServerAPI(unittest.TestCase):
         })
         self.assertTrue(res_change.get("ok"))
         self.assertEqual(self.vault_file.read_bytes()[:4], VAULT_MAGIC)
+        # The snapshot is re-encrypted with the new password (a copy of the new vault).
         pw_bak = self.vault_file.with_name(self.vault_file.name + ".bak")
         self.assertTrue(pw_bak.exists())
         self.assertEqual(os.stat(pw_bak).st_mode & 0o777, 0o600)
-        self.assertNotEqual(pw_bak.read_bytes(), self.vault_file.read_bytes())
+        self.assertEqual(pw_bak.read_bytes(), self.vault_file.read_bytes())
 
     def test_22_cross_process_file_lock_serializes_vault_access(self):
         import fcntl
@@ -965,6 +997,86 @@ class TestServerAPI(unittest.TestCase):
         with open(lock_path, "r+") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(fh, fcntl.LOCK_UN)
+
+    def test_23_v3_format_upgrade_export_symlink_and_endpoint_removal(self):
+        from src.server import (
+            ARGON2_M_COST,
+            ARGON2_P_COST,
+            ARGON2_T_COST,
+            VAULT_FORMAT_LATEST,
+            VAULT_FORMAT_V2,
+            _parse_vault_bytes,
+            _vault_header,
+            create_vault,
+            derive_key_argon2,
+            encrypt,
+            export_vault,
+            save_vault,
+            unlock_vault,
+        )
+
+        # The live server vault was created in the latest format; /api/status reports it.
+        self.assertEqual(self.vault_file.read_bytes()[4], VAULT_FORMAT_LATEST)
+        with urllib.request.urlopen(f"{self.base_url}/api/status", timeout=5) as resp:
+            status = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(status.get("format"), VAULT_FORMAT_LATEST)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vault_file = Path(tmp) / "vault.enc"
+            pw = "FormatUpgrade123!"
+            salt = b"\x42" * 32
+            key = derive_key_argon2(pw, salt)
+            v2 = _vault_header(
+                VAULT_FORMAT_V2, ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST, salt
+            ) + encrypt(json.dumps({"entries": []}), key)
+            vault_file.write_bytes(v2)
+            with unittest.mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(vault_file)}):
+                self.assertEqual(_parse_vault_bytes(v2)["version"], 2)
+                # Unlocking reports the old format and flags the upgrade ...
+                unlocked = unlock_vault(pw)
+                self.assertTrue(unlocked.get("ok"), unlocked)
+                self.assertEqual(unlocked.get("format"), 2)
+                self.assertTrue(unlocked.get("needs_upgrade"))
+                # ... and a plain save upgrades the file to v3 under the same key.
+                saved = save_vault(pw, {"entries": [{"id": "1", "platform": "OpenAI", "value": "sk-v3"}]})
+                self.assertTrue(saved.get("ok"), saved)
+                upgraded = vault_file.read_bytes()
+                self.assertEqual(upgraded[4], VAULT_FORMAT_LATEST)
+                self.assertEqual(upgraded[20:52], salt)
+                self.assertFalse(unlock_vault(pw).get("needs_upgrade"))
+                # Weakening the header parameters is now rejected end to end.
+                tampered = bytearray(upgraded)
+                tampered[8:12] = (8 * 1024).to_bytes(4, "big")
+                vault_file.write_bytes(bytes(tampered))
+                self.assertEqual(unlock_vault(pw).get("code"), "AUTH_FAILED")
+                self.assertEqual(save_vault(pw, {"entries": []}).get("code"), "AUTH_FAILED")
+
+                # Export refuses a symbolic link planted at the target path.
+                vault_file.write_bytes(upgraded)
+                real = Path(tmp) / "real.json"
+                real.write_text("keep me", encoding="utf-8")
+                link = Path(tmp) / "link.json"
+                link.symlink_to(real)
+                res_link = export_vault(pw, str(link), encrypted=False, passphrase="")
+                self.assertEqual(res_link.get("code"), "INVALID_ARGUMENT")
+                self.assertIn("symbolic link", res_link.get("error", ""))
+                self.assertEqual(real.read_text(encoding="utf-8"), "keep me")
+                self.assertTrue(link.is_symlink())
+
+            # A pre-existing user-chosen directory keeps its permissions while
+            # the vault file itself stays owner-only; ten characters pass the policy.
+            custom = Path(tmp) / "custom"
+            custom.mkdir()
+            custom.chmod(0o755)
+            with unittest.mock.patch.dict(os.environ, {"NUTCRACKER_VAULT_FILE": str(custom / "vault.enc")}):
+                created = create_vault("Abcdefgh12")
+                self.assertTrue(created.get("ok"), created)
+                self.assertEqual(os.stat(custom).st_mode & 0o777, 0o755)
+                self.assertEqual(os.stat(custom / "vault.enc").st_mode & 0o777, 0o600)
+
+        # The unauthenticated quit endpoint is gone.
+        res_quit = self._post("/api/app/quit", {})
+        self.assertEqual(res_quit.get("code"), "UNKNOWN_ENDPOINT")
 
 
 if __name__ == '__main__':

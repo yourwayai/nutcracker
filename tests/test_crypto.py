@@ -110,24 +110,65 @@ class TestCrypto(unittest.TestCase):
 
     def test_vault_format_detection(self):
         from src.server import (
+            ARGON2_M_COST,
+            ARGON2_P_COST,
+            ARGON2_T_COST,
+            VAULT_FORMAT_LATEST,
+            VAULT_FORMAT_V2,
             VAULT_MAGIC,
             VaultFormatError,
+            _decrypt_vault_blob,
             _encode_vault,
+            _encrypt_vault_file,
             _new_argon2_vault_blob,
             _parse_vault_bytes,
+            _vault_header,
             derive_key,
+            derive_key_argon2,
             encrypt,
         )
 
         blob = _new_argon2_vault_blob("VaultFormatPass123!", '{"entries": []}')
         self.assertEqual(blob[:4], VAULT_MAGIC)
         parsed = _parse_vault_bytes(blob)
-        self.assertEqual(parsed["version"], 2)
+        self.assertEqual(parsed["version"], VAULT_FORMAT_LATEST)
         self.assertEqual(parsed["kdf"], "argon2id")
         self.assertEqual(parsed["m_cost"], 19456)
         self.assertEqual(parsed["t_cost"], 2)
         self.assertEqual(parsed["p_cost"], 1)
+        self.assertEqual(parsed["aad"], blob[:52])
         self.assertEqual(_encode_vault(parsed, parsed["blob"]), blob)
+
+        # v3 authenticates its header: weakening the Argon2id parameters, the
+        # downgrade a v2 file silently accepted, now fails decryption.
+        downgraded = bytearray(blob)
+        downgraded[8:12] = (8 * 1024).to_bytes(4, "big")
+        downgraded[12:16] = (1).to_bytes(4, "big")
+        downgraded_parsed = _parse_vault_bytes(bytes(downgraded))
+        downgraded_key = derive_key_argon2(
+            "VaultFormatPass123!", downgraded_parsed["salt"],
+            downgraded_parsed["m_cost"], downgraded_parsed["t_cost"],
+            downgraded_parsed["p_cost"],
+        )
+        with self.assertRaises(Exception):
+            _decrypt_vault_blob(downgraded_parsed, downgraded_key)
+
+        # A genuine v2 file (unauthenticated header) still unlocks and is
+        # upgraded to v3 by the next write, under the same key.
+        v2_salt = b"\x21" * SALT_BYTES
+        v2_key = derive_key_argon2("VaultFormatPass123!", v2_salt)
+        v2 = _vault_header(
+            VAULT_FORMAT_V2, ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST, v2_salt
+        ) + encrypt('{"entries": []}', v2_key)
+        v2_parsed = _parse_vault_bytes(v2)
+        self.assertEqual(v2_parsed["version"], 2)
+        self.assertIsNone(v2_parsed["aad"])
+        self.assertEqual(json.loads(_decrypt_vault_blob(v2_parsed, v2_key)), {"entries": []})
+        self.assertEqual(_encode_vault(v2_parsed, v2_parsed["blob"]), v2)
+        upgraded = _encrypt_vault_file(v2_parsed, v2_key, '{"entries": []}')
+        self.assertEqual(upgraded[4], VAULT_FORMAT_LATEST)
+        self.assertEqual(upgraded[20:52], v2_salt)
+        self.assertEqual(json.loads(_decrypt_vault_blob(_parse_vault_bytes(upgraded), v2_key)), {"entries": []})
 
         # Legacy format: 32-byte salt + PBKDF2 blob
         salt = b"L" * SALT_BYTES

@@ -5,28 +5,35 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Condvar;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager,
 };
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use nutcracker::crypto::{
-    decrypt, derive_key, derive_vault_key, encrypt, new_argon2_vault_blob, parse_vault,
-    reencode_vault, VaultError, NONCE_BYTES, PBKDF2_ITERS, SALT_BYTES,
+    decrypt_vault_blob, derive_key, derive_vault_key, encrypt, encrypt_vault_file,
+    new_argon2_vault_blob, parse_vault, VaultError, NONCE_BYTES, PBKDF2_ITERS, SALT_BYTES,
+    VAULT_FORMAT_LATEST,
 };
 use rand::RngCore;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-const MIN_PASSWORD_LEN: usize = 8;
+const MIN_PASSWORD_LEN: usize = 10;
 const EXPORT_FORMAT: &str = "nutcracker-encrypted-export";
 const EXPORT_VERSION: u32 = 1;
+/// Snapshots written before destructive rewrites (`<vault>.bak`) are deleted
+/// once they are older than this. Pruned opportunistically on unlock.
+const BACKUP_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 // Serializes every read-modify-write flow on the vault so concurrent Tauri
 // command invocations (e.g. rapid favorite/copy updates) cannot overwrite
@@ -46,20 +53,35 @@ fn acquire_vault_file_lock() -> Option<fs::File> {
     lock_name.push(".lock");
     let lock_path = PathBuf::from(lock_name);
     if let Some(parent) = lock_path.parent() {
-        let _ = fs::create_dir_all(parent);
+        let _ = ensure_vault_dir(parent);
     }
-    let file = fs::OpenOptions::new()
+    let file = match fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .open(&lock_path)
-        .ok()?;
+    {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!(
+                "Warning: cannot create vault lock file {} ({e}); \
+                 continuing without the cross-process lock.",
+                lock_path.display()
+            );
+            return None;
+        }
+    };
     let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-    if file.lock().is_ok() {
-        Some(file)
-    } else {
-        None
+    match file.lock() {
+        Ok(()) => Some(file),
+        Err(e) => {
+            eprintln!(
+                "Warning: cannot lock {} ({e}); continuing without the cross-process lock.",
+                lock_path.display()
+            );
+            None
+        }
     }
 }
 
@@ -70,6 +92,111 @@ fn lock_vault() -> VaultLockGuard {
         _mutex: mutex,
         _file: file,
     }
+}
+
+// ── Clipboard hygiene ────────────────────────────────────────────────────────
+// Every copy goes through Rust, and the timed wipe runs on a native thread: a
+// `navigator.clipboard` call from the page is refused while the window is
+// hidden or unfocused, which is exactly the state after the user switches to
+// another app to paste the key.
+const CLIPBOARD_CLEAR_AFTER: Duration = Duration::from_secs(30);
+
+/// Pending wipe: when it is due and a hash of the copied text, so only that
+/// text is wiped and a value the user copied elsewhere meanwhile is kept.
+struct ClipboardWipe {
+    deadline: Option<Instant>,
+    fingerprint: Option<[u8; 32]>,
+}
+
+static CLIPBOARD_WIPE: Mutex<ClipboardWipe> = Mutex::new(ClipboardWipe {
+    deadline: None,
+    fingerprint: None,
+});
+static CLIPBOARD_WIPE_DUE: Condvar = Condvar::new();
+
+fn clipboard_wipe_state() -> MutexGuard<'static, ClipboardWipe> {
+    CLIPBOARD_WIPE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn cancel_clipboard_wipe() {
+    let mut state = clipboard_wipe_state();
+    state.deadline = None;
+    state.fingerprint = None;
+    CLIPBOARD_WIPE_DUE.notify_all();
+}
+
+/// Wipe the clipboard when it still holds the text we copied. If the clipboard
+/// cannot be read, clear it anyway: never leave a key behind on a guess.
+fn wipe_copied_text(app: &AppHandle, fingerprint: Option<[u8; 32]>) -> bool {
+    let still_ours = match (fingerprint, app.clipboard().read_text()) {
+        (Some(expected), Ok(current)) => {
+            let current: [u8; 32] = Sha256::digest(current.as_bytes()).into();
+            current == expected
+        }
+        _ => true,
+    };
+    if still_ours {
+        app.clipboard().clear().is_ok()
+    } else {
+        true
+    }
+}
+
+fn spawn_clipboard_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut state = clipboard_wipe_state();
+        loop {
+            let Some(deadline) = state.deadline else {
+                state = CLIPBOARD_WIPE_DUE
+                    .wait(state)
+                    .unwrap_or_else(|e| e.into_inner());
+                continue;
+            };
+            let now = Instant::now();
+            if deadline <= now {
+                let fingerprint = state.fingerprint.take();
+                state.deadline = None;
+                drop(state);
+                let _ = wipe_copied_text(&app, fingerprint);
+                state = clipboard_wipe_state();
+            } else {
+                state = CLIPBOARD_WIPE_DUE
+                    .wait_timeout(state, deadline - now)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+        }
+    });
+}
+
+/// Wipe the clipboard unconditionally and tell the renderer to drop the master
+/// password and decrypted data. Every native lock path (tray, hotkey, close,
+/// screen lock, wake from sleep) goes through here.
+fn lock_vault_now(app: &AppHandle) {
+    cancel_clipboard_wipe();
+    let _ = app.clipboard().clear();
+    let _ = app.emit(LOCK_EVENT, ());
+}
+
+#[tauri::command]
+fn copy_to_clipboard(app: AppHandle, text: String) -> Result<(), VaultError> {
+    let text = Zeroizing::new(text);
+    app.clipboard()
+        .write_text(text.as_str())
+        .map_err(|e| VaultError::internal(e.to_string()))?;
+    let mut state = clipboard_wipe_state();
+    state.deadline = Some(Instant::now() + CLIPBOARD_CLEAR_AFTER);
+    state.fingerprint = Some(Sha256::digest(text.as_bytes()).into());
+    CLIPBOARD_WIPE_DUE.notify_all();
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_clipboard(app: AppHandle) -> Result<(), VaultError> {
+    cancel_clipboard_wipe();
+    app.clipboard()
+        .clear()
+        .map_err(|e| VaultError::internal(e.to_string()))
 }
 
 fn build_encrypted_export(payload: &str, passphrase: &str) -> Result<String, VaultError> {
@@ -109,10 +236,28 @@ fn get_vault_file_path() -> Result<PathBuf, VaultError> {
         .ok_or_else(|| VaultError::internal("Could not determine user home directory"))
 }
 
+/// The one vault directory whose permissions are ours to tighten even when it
+/// already existed (e.g. created by an older version or by a umask).
+fn is_default_vault_dir(dir: &Path) -> bool {
+    dirs::home_dir().is_some_and(|h| h.join(".nutcracker") == dir)
+}
+
+/// Create `dir` if needed and make it owner-only when it is ours to tighten:
+/// either created just now, or the default ~/.nutcracker. A user-chosen
+/// NUTCRACKER_VAULT_FILE / _DIR may point at a shared or synced folder whose
+/// permissions are not ours to change.
+fn ensure_vault_dir(dir: &Path) -> std::io::Result<()> {
+    let created = !dir.exists();
+    fs::create_dir_all(dir)?;
+    if created || is_default_vault_dir(dir) {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
 fn write_vault_file_to(vault_path: &Path, blob: &[u8], exclusive: bool) -> Result<(), VaultError> {
     if let Some(parent) = vault_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| VaultError::internal(e.to_string()))?;
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        ensure_vault_dir(parent).map_err(|e| VaultError::internal(e.to_string()))?;
     }
 
     let tmp_path = vault_path.with_extension(format!("tmp.{}", rand::random::<u32>()));
@@ -168,6 +313,12 @@ fn write_vault_file(blob: &[u8]) -> Result<(), VaultError> {
     write_vault_file_to(&vault_path, blob, false)
 }
 
+fn backup_path(vault_path: &Path) -> PathBuf {
+    let mut bak_name = vault_path.as_os_str().to_os_string();
+    bak_name.push(".bak");
+    PathBuf::from(bak_name)
+}
+
 /// Best-effort 0600 snapshot of the current vault (`<vault>.bak`) taken before
 /// a destructive rewrite such as a password change, KDF migration or
 /// replace-mode import.
@@ -176,9 +327,32 @@ fn backup_vault_file(vault_path: &Path) -> Result<(), VaultError> {
         return Ok(());
     }
     let raw = fs::read(vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
-    let mut bak_name = vault_path.as_os_str().to_os_string();
-    bak_name.push(".bak");
-    write_vault_file_to(Path::new(&bak_name), &raw, false)
+    write_vault_file_to(&backup_path(vault_path), &raw, false)
+}
+
+/// Replace the pre-rewrite snapshot with the freshly written vault once the
+/// master password or KDF has changed, so `<vault>.bak` never outlives the
+/// credentials it was encrypted with: a superseded password or the legacy KDF
+/// must not keep unlocking a copy of the data. The snapshot is deleted instead
+/// if it cannot be rewritten.
+fn retire_backup_file(vault_path: &Path, blob: &[u8]) {
+    let bak = backup_path(vault_path);
+    if write_vault_file_to(&bak, blob, false).is_err() {
+        let _ = fs::remove_file(&bak);
+    }
+}
+
+/// Best-effort removal of an expired snapshot; called on unlock.
+fn prune_expired_backup(vault_path: &Path) {
+    let bak = backup_path(vault_path);
+    let expired = fs::symlink_metadata(&bak)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age > BACKUP_MAX_AGE);
+    if expired {
+        let _ = fs::remove_file(&bak);
+    }
 }
 
 #[tauri::command]
@@ -194,9 +368,9 @@ fn create_vault(password: String) -> Result<(), VaultError> {
         return Err(VaultError::invalid_argument("Password required"));
     }
     if password.chars().count() < MIN_PASSWORD_LEN {
-        return Err(VaultError::invalid_argument(
-            "Password must be at least 8 characters.",
-        ));
+        return Err(VaultError::invalid_argument(format!(
+            "Password must be at least {MIN_PASSWORD_LEN} characters."
+        )));
     }
     let vault_path = get_vault_file_path()?;
     if vault_path.exists() {
@@ -220,10 +394,11 @@ fn unlock_vault(password: String) -> Result<Value, VaultError> {
     if !vault_path.exists() {
         return Err(VaultError::not_found("Vault file not found."));
     }
+    prune_expired_backup(&vault_path);
     let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
     let parsed = parse_vault(&raw)?;
     let key = derive_vault_key(&password, &parsed)?;
-    let text = Zeroizing::new(decrypt(parsed.blob, &key)?);
+    let text = Zeroizing::new(decrypt_vault_blob(&parsed, &key)?);
 
     serde_json::from_str(&text)
         .map_err(|e| VaultError::corrupted(format!("Failed to parse vault JSON: {}", e)))
@@ -247,15 +422,15 @@ fn save_vault(password: String, data: Value) -> Result<(), VaultError> {
     // overwriting; otherwise a wrong password would silently re-key the vault
     // and permanently lock the user out.
     let _ = Zeroizing::new(
-        decrypt(parsed.blob, &key)
+        decrypt_vault_blob(&parsed, &key)
             .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
     );
     let payload = Zeroizing::new(
         serde_json::to_string(&data).map_err(|e| VaultError::internal(e.to_string()))?,
     );
-    let encrypted = encrypt(&payload, &key)?;
-
-    write_vault_file(&reencode_vault(&parsed, &encrypted))
+    // Argon2id vaults are written in the latest format (a v2 file is upgraded
+    // here); legacy PBKDF2 vaults keep their format until an explicit upgrade.
+    write_vault_file(&encrypt_vault_file(&parsed, &key, &payload)?)
 }
 
 #[tauri::command]
@@ -269,9 +444,9 @@ fn change_password(old_password: String, new_password: String) -> Result<(), Vau
         ));
     }
     if new_password.chars().count() < MIN_PASSWORD_LEN {
-        return Err(VaultError::invalid_argument(
-            "New password must be at least 8 characters.",
-        ));
+        return Err(VaultError::invalid_argument(format!(
+            "New password must be at least {MIN_PASSWORD_LEN} characters."
+        )));
     }
     let vault_path = get_vault_file_path()?;
     if !vault_path.exists() {
@@ -281,14 +456,17 @@ fn change_password(old_password: String, new_password: String) -> Result<(), Vau
     let parsed = parse_vault(&raw)?;
     let old_key = derive_vault_key(&old_password, &parsed)?;
     let text = Zeroizing::new(
-        decrypt(parsed.blob, &old_key)
+        decrypt_vault_blob(&parsed, &old_key)
             .map_err(|_| VaultError::auth_failed("Wrong current password."))?,
     );
 
     // Changing the password always writes the latest Argon2id vault format.
     let full_blob = new_argon2_vault_blob(&new_password, &text)?;
     backup_vault_file(&vault_path)?;
-    write_vault_file(&full_blob)
+    write_vault_file(&full_blob)?;
+    // The snapshot was encrypted with the old password: replace it.
+    retire_backup_file(&vault_path, &full_blob);
+    Ok(())
 }
 
 #[tauri::command]
@@ -306,9 +484,9 @@ fn export_vault(
         return Err(VaultError::invalid_argument("Password required"));
     }
     if !passphrase.is_empty() && passphrase.chars().count() < MIN_PASSWORD_LEN {
-        return Err(VaultError::invalid_argument(
-            "Export passphrase must be at least 8 characters.",
-        ));
+        return Err(VaultError::invalid_argument(format!(
+            "Export passphrase must be at least {MIN_PASSWORD_LEN} characters."
+        )));
     }
     let vault_path = get_vault_file_path()?;
     if !vault_path.exists() {
@@ -318,7 +496,7 @@ fn export_vault(
     let parsed = parse_vault(&raw)?;
     let key = derive_vault_key(&password, &parsed)?;
     let text = Zeroizing::new(
-        decrypt(parsed.blob, &key)
+        decrypt_vault_blob(&parsed, &key)
             .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
     );
 
@@ -360,13 +538,25 @@ fn export_vault(
     }
     // Exports hold either raw API keys or an encrypted payload: create with
     // owner-only 0600 permissions and tighten any pre-existing file first.
+    // O_NOFOLLOW refuses a symbolic link planted at the export path, which
+    // would otherwise redirect the (partly attacker-influenced) export onto
+    // any file this process can write.
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(&target_path)
-        .map_err(|e| VaultError::internal(e.to_string()))?;
+        .map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                VaultError::invalid_argument(
+                    "Export path is a symbolic link; choose a regular file path.",
+                )
+            } else {
+                VaultError::internal(e.to_string())
+            }
+        })?;
     let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
     file.write_all(output.as_bytes())
         .map_err(|e| VaultError::internal(e.to_string()))?;
@@ -400,7 +590,7 @@ fn import_vault(
     let parsed = parse_vault(&raw)?;
     let key = derive_vault_key(&password, &parsed)?;
     let text = Zeroizing::new(
-        decrypt(parsed.blob, &key)
+        decrypt_vault_blob(&parsed, &key)
             .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
     );
     let mut current: Value = serde_json::from_str(&text)
@@ -424,11 +614,10 @@ fn import_vault(
     let payload_json = Zeroizing::new(
         serde_json::to_string(&current).map_err(|e| VaultError::internal(e.to_string()))?,
     );
-    let encrypted = encrypt(&payload_json, &key)?;
     if mode == "replace" {
         backup_vault_file(&vault_path)?;
     }
-    write_vault_file(&reencode_vault(&parsed, &encrypted))?;
+    write_vault_file(&encrypt_vault_file(&parsed, &key, &payload_json)?)?;
 
     Ok(serde_json::json!({
         "ok": true,
@@ -453,22 +642,28 @@ fn migrate_vault(password: String) -> Result<Value, VaultError> {
     }
     let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
     let parsed = parse_vault(&raw)?;
-    if parsed.kdf == "argon2id" {
-        return Ok(serde_json::json!({ "ok": true, "migrated": false, "kdf": "argon2id" }));
+    if parsed.version == VAULT_FORMAT_LATEST {
+        return Ok(serde_json::json!({
+            "ok": true, "migrated": false, "kdf": parsed.kdf, "format": VAULT_FORMAT_LATEST
+        }));
     }
     let old_key = derive_vault_key(&password, &parsed)?;
     let text = Zeroizing::new(
-        decrypt(parsed.blob, &old_key)
+        decrypt_vault_blob(&parsed, &old_key)
             .map_err(|_| VaultError::auth_failed("Wrong master password."))?,
     );
     let full_blob = new_argon2_vault_blob(&password, &text)?;
     backup_vault_file(&vault_path)?;
     write_vault_file(&full_blob)?;
-    Ok(serde_json::json!({ "ok": true, "migrated": true, "kdf": "argon2id" }))
+    // The snapshot still uses the previous KDF or format: replace it.
+    retire_backup_file(&vault_path, &full_blob);
+    Ok(serde_json::json!({
+        "ok": true, "migrated": true, "kdf": "argon2id", "format": VAULT_FORMAT_LATEST
+    }))
 }
 
-#[tauri::command]
-fn vault_kdf() -> Result<String, VaultError> {
+/// Format version and KDF of the on-disk vault, without deriving a key.
+fn read_vault_format() -> Result<(u8, &'static str), VaultError> {
     let _guard = lock_vault();
     let vault_path = get_vault_file_path()?;
     if !vault_path.exists() {
@@ -476,7 +671,20 @@ fn vault_kdf() -> Result<String, VaultError> {
     }
     let raw = fs::read(&vault_path).map_err(|e| VaultError::internal(e.to_string()))?;
     let parsed = parse_vault(&raw)?;
-    Ok(parsed.kdf.to_string())
+    Ok((parsed.version, parsed.kdf))
+}
+
+/// KDF name of the on-disk vault ("argon2id" or "pbkdf2-sha256").
+#[tauri::command]
+fn vault_kdf() -> Result<String, VaultError> {
+    Ok(read_vault_format()?.1.to_string())
+}
+
+/// Format version of the on-disk vault (1 = legacy PBKDF2, 2 = header not yet
+/// authenticated, 3 = current). The UI offers an upgrade below `VAULT_FORMAT_LATEST`.
+#[tauri::command]
+fn vault_format() -> Result<u8, VaultError> {
+    Ok(read_vault_format()?.0)
 }
 
 #[tauri::command]
@@ -549,7 +757,7 @@ fn spawn_lock_monitor(app: AppHandle) {
             was_locked = locked_now;
 
             if slept || screen_locked {
-                let _ = app.emit(LOCK_EVENT, ());
+                lock_vault_now(&app);
             }
         }
     });
@@ -563,10 +771,10 @@ fn show_main_window(app: &AppHandle) {
 }
 
 fn hide_main_window(app: &AppHandle) {
+    // Wipe the clipboard and have the renderer drop the master password before
+    // the window disappears.
+    lock_vault_now(app);
     if let Some(window) = app.get_webview_window("main") {
-        // Tell the renderer to wipe the master password and clipboard before
-        // the window disappears.
-        let _ = window.emit(LOCK_EVENT, ());
         let _ = window.hide();
     }
 }
@@ -609,7 +817,7 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => toggle_main_window(app),
             "lock" => {
-                let _ = app.emit(LOCK_EVENT, ());
+                lock_vault_now(app);
                 show_main_window(app);
             }
             "quit" => app.exit(0),
@@ -638,8 +846,10 @@ fn main() {
                 })
                 .build(),
         )
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             create_tray(app.handle())?;
+            spawn_clipboard_watcher(app.handle().clone());
             // Register the hotkey at runtime so a conflict (or a platform such
             // as Wayland that forbids global shortcuts) only logs a warning
             // instead of aborting startup. The tray icon keeps working.
@@ -655,7 +865,7 @@ fn main() {
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        let _ = close_window.emit(LOCK_EVENT, ());
+                        lock_vault_now(close_window.app_handle());
                         let _ = close_window.hide();
                     }
                 });
@@ -672,7 +882,10 @@ fn main() {
             import_vault,
             migrate_vault,
             vault_kdf,
+            vault_format,
             get_vault_path,
+            copy_to_clipboard,
+            clear_clipboard,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -681,6 +894,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nutcracker::crypto::decrypt;
     use std::sync::{Mutex, MutexGuard};
 
     // Serializes tests that mutate process-wide NUTCRACKER_* env vars.
@@ -913,6 +1127,150 @@ mod tests {
         assert_eq!(vault_mode, 0o600);
 
         // restore env & cleanup
+        match original_file {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
+        match original_dir {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_DIR", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_v2_vault_is_upgraded_on_save_and_migrate() {
+        use nutcracker::crypto::{
+            derive_key_argon2, vault_header, ARGON2_M_COST, ARGON2_M_MIN, ARGON2_P_COST,
+            ARGON2_T_COST, VAULT_FORMAT_V2,
+        };
+        let _guard = lock_env();
+        let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
+        let temp_dir =
+            std::env::temp_dir().join(format!("nutcracker_v2_test_{}", rand::random::<u32>()));
+        let vault_path = temp_dir.join("vault.enc");
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &vault_path);
+        let pw = "UpgradePass123!".to_string();
+
+        // A genuine v2 file: identical header layout, blob without AAD.
+        let salt = [0x31u8; SALT_BYTES];
+        let key =
+            derive_key_argon2(&pw, &salt, ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST).unwrap();
+        let mut v2 = vault_header(
+            VAULT_FORMAT_V2,
+            ARGON2_M_COST,
+            ARGON2_T_COST,
+            ARGON2_P_COST,
+            &salt,
+        );
+        v2.extend(encrypt(r#"{"entries":[]}"#, &key).unwrap());
+        write_vault_file_to(&vault_path, &v2, false).unwrap();
+        assert_eq!(vault_kdf().unwrap(), "argon2id");
+        assert_eq!(vault_format().unwrap(), VAULT_FORMAT_V2);
+        assert!(unlock_vault(pw.clone()).is_ok());
+
+        // A plain save upgrades the file to v3 under the same key and salt.
+        save_vault(
+            pw.clone(),
+            serde_json::json!({"entries": [{"id": "1", "platform": "OpenAI", "value": "sk-up"}]}),
+        )
+        .unwrap();
+        let upgraded = fs::read(&vault_path).unwrap();
+        assert_eq!(upgraded[4], VAULT_FORMAT_LATEST);
+        assert_eq!(&upgraded[20..52], &salt[..]);
+        assert_eq!(vault_format().unwrap(), VAULT_FORMAT_LATEST);
+        let upgraded_parsed = parse_vault(&upgraded).unwrap();
+        assert!(decrypt_vault_blob(&upgraded_parsed, &key)
+            .unwrap()
+            .contains("sk-up"));
+        // The upgraded header is authenticated: weakening the Argon2id
+        // parameters is now rejected instead of silently honoured.
+        let mut downgraded = upgraded.clone();
+        downgraded[8..12].copy_from_slice(&ARGON2_M_MIN.to_be_bytes());
+        write_vault_file_to(&vault_path, &downgraded, false).unwrap();
+        assert_eq!(unlock_vault(pw.clone()).unwrap_err().code(), "AUTH_FAILED");
+
+        // migrate_vault also upgrades a v2 file that was never saved.
+        write_vault_file_to(&vault_path, &v2, false).unwrap();
+        let res = migrate_vault(pw.clone()).unwrap();
+        assert_eq!(res["migrated"], true);
+        assert_eq!(res["format"], VAULT_FORMAT_LATEST);
+        assert_eq!(vault_format().unwrap(), VAULT_FORMAT_LATEST);
+        assert!(unlock_vault(pw.clone()).is_ok());
+        let again = migrate_vault(pw).unwrap();
+        assert_eq!(again["migrated"], false);
+
+        match original_file {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
+        match original_dir {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_DIR", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_export_refuses_symlink_and_keeps_custom_dir_permissions() {
+        let _guard = lock_env();
+        let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
+        let temp_dir =
+            std::env::temp_dir().join(format!("nutcracker_export_link_{}", rand::random::<u32>()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let pw = "LinkPass123!".to_string();
+
+        // A symlink planted at the export path is refused and its target untouched.
+        std::env::set_var("NUTCRACKER_VAULT_FILE", temp_dir.join("vault.enc"));
+        create_vault(pw.clone()).unwrap();
+        let real = temp_dir.join("real-target.json");
+        fs::write(&real, "keep me").unwrap();
+        let link = temp_dir.join("link.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let err = export_vault(
+            pw.clone(),
+            Some(link.to_string_lossy().to_string()),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "INVALID_ARGUMENT");
+        assert!(err.message().contains("symbolic link"), "{err}");
+        assert_eq!(fs::read_to_string(&real).unwrap(), "keep me");
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        // A pre-existing user-chosen directory keeps its permissions ...
+        let custom = temp_dir.join("custom");
+        fs::create_dir(&custom).unwrap();
+        fs::set_permissions(&custom, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("NUTCRACKER_VAULT_FILE", custom.join("vault.enc"));
+        create_vault(pw).unwrap();
+        assert_eq!(
+            fs::metadata(&custom).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(custom.join("vault.enc"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        // ... while a directory created for the vault is owner-only.
+        let fresh = temp_dir.join("fresh");
+        std::env::set_var("NUTCRACKER_VAULT_FILE", fresh.join("vault.enc"));
+        create_vault("FreshPass123!".to_string()).unwrap();
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
         match original_file {
             Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
             None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
@@ -1281,14 +1639,17 @@ mod tests {
         assert_eq!(&fs::read(&vault_path).unwrap()[..4], b"NCKV");
         assert_eq!(vault_kdf().unwrap(), "argon2id");
 
-        // A 0600 snapshot of the legacy vault is kept before the rewrite.
+        // The snapshot taken before the rewrite is re-keyed: it holds the
+        // upgraded Argon2id vault, never a copy under the legacy KDF.
         let bak_path = PathBuf::from(format!("{}.bak", vault_path.display()));
         assert!(bak_path.exists());
         assert_eq!(
             fs::metadata(&bak_path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert_eq!(fs::read(&bak_path).unwrap(), legacy);
+        let bak_bytes = fs::read(&bak_path).unwrap();
+        assert_eq!(&bak_bytes[..4], b"NCKV");
+        assert_ne!(bak_bytes, legacy);
 
         let after = unlock_vault("LegacyPass123!".to_string()).expect("unlock after migration");
         assert_eq!(after["entries"][0]["value"], "sk-legacy");
@@ -1317,6 +1678,16 @@ mod tests {
         assert_eq!(vault_kdf().unwrap(), "argon2id");
         let rotated = unlock_vault("NewLegacyPass456!".to_string()).expect("unlock rotated");
         assert_eq!(rotated["entries"][0]["value"], "sk-legacy");
+        // The snapshot is re-encrypted with the new password: the superseded
+        // password must not open it any more.
+        let bak2 = fs::read(backup_path(&legacy2_path)).unwrap();
+        let bak2_parsed = parse_vault(&bak2).unwrap();
+        let stale_key = derive_vault_key("LegacyPass123!", &bak2_parsed).unwrap();
+        assert!(decrypt_vault_blob(&bak2_parsed, &stale_key).is_err());
+        let fresh_key = derive_vault_key("NewLegacyPass456!", &bak2_parsed).unwrap();
+        assert!(decrypt_vault_blob(&bak2_parsed, &fresh_key)
+            .unwrap()
+            .contains("sk-legacy"));
 
         match original_file {
             Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
@@ -1346,12 +1717,11 @@ mod tests {
 
         // 1. Python-written legacy PBKDF2 vault is recognized and migrated.
         assert_eq!(vault_kdf().unwrap(), "pbkdf2-sha256");
-        let legacy_bytes = fs::read(&vault_path).unwrap();
         let res = migrate_vault(password.clone()).expect("migrate python legacy vault");
         assert_eq!(res["migrated"], true);
         assert_eq!(&fs::read(&vault_path).unwrap()[..4], b"NCKV");
         let bak = PathBuf::from(format!("{vault_path}.bak"));
-        assert_eq!(fs::read(&bak).unwrap(), legacy_bytes);
+        assert_eq!(fs::read(&bak).unwrap(), fs::read(&vault_path).unwrap());
         let unlocked = unlock_vault(password.clone()).expect("unlock migrated vault");
         assert_eq!(unlocked["entries"].as_array().unwrap().len(), 1);
         assert_eq!(unlocked["entries"][0]["value"], "sk-python-legacy");
@@ -1393,6 +1763,45 @@ mod tests {
             Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
             None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
         }
+    }
+
+    #[test]
+    fn test_expired_backup_snapshot_is_pruned_on_unlock() {
+        let _guard = lock_env();
+        let original_file = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        let original_dir = std::env::var("NUTCRACKER_VAULT_DIR").ok();
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("nutcracker_prune_test_{}", rand::random::<u32>()));
+        let vault_path = temp_dir.join("vault.enc");
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &vault_path);
+        create_vault("PrunePass123!".to_string()).expect("create_vault failed");
+        let bak = backup_path(&vault_path);
+
+        // A fresh snapshot is left alone, and unlock works without any snapshot.
+        fs::write(&bak, fs::read(&vault_path).unwrap()).unwrap();
+        unlock_vault("PrunePass123!".to_string()).expect("unlock with fresh snapshot");
+        assert!(bak.exists());
+
+        // A snapshot older than BACKUP_MAX_AGE is removed on the next unlock.
+        let stale = fs::OpenOptions::new().write(true).open(&bak).unwrap();
+        stale
+            .set_modified(SystemTime::now() - BACKUP_MAX_AGE - Duration::from_secs(3_600))
+            .unwrap();
+        drop(stale);
+        unlock_vault("PrunePass123!".to_string()).expect("unlock with stale snapshot");
+        assert!(!bak.exists(), "expired snapshot must be pruned");
+        unlock_vault("PrunePass123!".to_string()).expect("unlock without snapshot");
+
+        match original_file {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
+        match original_dir {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_DIR", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_DIR"),
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

@@ -214,7 +214,7 @@ class E2ESmoke(unittest.TestCase):
         page.fill("#confirm-pw", "short")
         page.click("#auth-submit")
         wait_until(
-            lambda: "at least 8" in page.locator("#auth-error").inner_text(),
+            lambda: "at least 10" in page.locator("#auth-error").inner_text(),
             message="short password validation error",
         )
         self.assertFalse(page.locator("#screen-app").is_visible())
@@ -545,11 +545,14 @@ class E2ELegacyUpgrade(unittest.TestCase):
             and not page.locator("#btn-migrate-kdf").is_visible(),
             message="Argon2id KDF label",
         )
-        # On-disk vault is now v2 Argon2id with a legacy .bak snapshot.
+        # On-disk vault is now v2 Argon2id; the .bak snapshot was re-keyed as
+        # well, so no legacy-KDF copy of the data is left behind.
         self.assertEqual(self.server.vault_file.read_bytes()[:4], b"NCKV")
         bak = Path(str(self.server.vault_file) + ".bak")
         self.assertTrue(bak.exists())
-        self.assertEqual(bak.read_bytes(), self.legacy_bytes)
+        self.assertEqual(bak.read_bytes()[:4], b"NCKV")
+        self.assertEqual(bak.read_bytes(), self.server.vault_file.read_bytes())
+        self.assertNotEqual(bak.read_bytes(), self.legacy_bytes)
 
         # Re-unlock still works after the upgrade.
         page.click("#modal-settings .modal-header .close-btn")
