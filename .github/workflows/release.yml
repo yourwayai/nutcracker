@@ -107,14 +107,21 @@ jobs:
           security find-identity -v -p codesigning "$KEYCHAIN_PATH"
 
       # Tauri signs when APPLE_SIGNING_IDENTITY is set and notarizes when the
-      # three APPLE_* credentials are set; with empty values it only builds.
+      # three APPLE_* credentials are set. Secrets that are not configured
+      # arrive as empty strings, and Tauri treats a present-but-empty
+      # APPLE_SIGNING_IDENTITY as "sign with identity ''" and fails codesign,
+      # so drop the empty ones before building.
       - name: Build Tauri app
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npm run tauri -- build --bundles ${{ matrix.bundles }}
+        run: |
+          for v in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v:-}" ] || unset "$v"
+          done
+          npm run tauri -- build --bundles ${{ matrix.bundles }}
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
