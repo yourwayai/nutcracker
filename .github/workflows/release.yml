@@ -187,6 +187,7 @@ jobs:
 
       # Keyless signature recorded in the public Rekor transparency log, so a
       # tampered checksum file is detectable (`cosign verify-blob`, see README).
+      # cosign v2 prints the signature to stdout unless output paths are given.
       - name: Install cosign
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
@@ -194,7 +195,10 @@ jobs:
         continue-on-error: true
         run: |
           cd artifacts
-          cosign sign-blob --yes SHA256SUMS.txt
+          cosign sign-blob --yes \
+            --output-signature SHA256SUMS.txt.sig \
+            --output-certificate SHA256SUMS.txt.pem \
+            SHA256SUMS.txt
           ls -la SHA256SUMS.txt.sig SHA256SUMS.txt.pem
 
       - name: Publish release
