@@ -19,7 +19,7 @@ use std::process::Command;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use crate::crypto::{decrypt, derive_vault_key, parse_vault};
+use crate::crypto::{decrypt_vault_blob, derive_vault_key, parse_vault};
 
 pub const MASTER_PASSWORD_ENV: &str = "NUTCRACKER_MASTER_PASSWORD";
 
@@ -33,7 +33,13 @@ USAGE:
 
 PASSWORD:
     Set NUTCRACKER_MASTER_PASSWORD, or pipe the password on stdin
-    (also accepted explicitly with --password-stdin).
+    (also accepted explicitly with --password-stdin). The master password is
+    never passed on to the command started by `run`.
+
+RUN:
+    Every key (or only the keys of the given --platform) is injected as an
+    environment variable named after its label. Entries whose name is reserved
+    (LD_PRELOAD, PATH, PYTHONPATH, NODE_OPTIONS, ...) are skipped with a warning.
 
 ENVIRONMENT:
     NUTCRACKER_VAULT_FILE   Path to the vault file (default ~/.nutcracker/vault.enc)
@@ -112,7 +118,7 @@ pub fn execute(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res
         }
         "list" => cmd_list(rest, out),
         "get" => cmd_get(rest, out, err),
-        "run" => cmd_run(rest),
+        "run" => cmd_run(rest, err),
         other => Err(CliError::usage(format!("Unknown command `{other}`."))),
     }
 }
@@ -143,25 +149,41 @@ fn lock_path_for(vault: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Take a shared advisory lock on `<vault>.lock` (best effort).
+/// Take a shared advisory lock on `<vault>.lock` (best effort: a failure is
+/// reported on stderr and the read goes ahead).
 fn shared_vault_lock(vault: &Path) -> Option<fs::File> {
     let lock_path = lock_path_for(vault);
     if let Some(parent) = lock_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let file = fs::OpenOptions::new()
+    let file = match fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(&lock_path)
-        .ok()?;
+    {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!(
+                "Warning: cannot open vault lock file {} ({e}); \
+                 reading without the cross-process lock.",
+                lock_path.display()
+            );
+            return None;
+        }
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
     }
-    let _ = file.lock_shared();
+    if let Err(e) = file.lock_shared() {
+        eprintln!(
+            "Warning: cannot lock {} ({e}); reading without the cross-process lock.",
+            lock_path.display()
+        );
+    }
     Some(file)
 }
 
@@ -207,7 +229,7 @@ fn load_entries(password: &str) -> Result<Vec<Value>, CliError> {
     let key = derive_vault_key(password, &parsed)
         .map_err(|e| CliError::runtime(format!("Key derivation failed: {}", e.message())))?;
     let text = Zeroizing::new(
-        decrypt(parsed.blob, &key)
+        decrypt_vault_blob(&parsed, &key)
             .map_err(|_| CliError::runtime("Wrong master password or corrupted vault."))?,
     );
     let data: Value = serde_json::from_str(&text)
@@ -405,6 +427,69 @@ fn sanitize_env_part(s: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
+/// Variable names that change how a process, its interpreter or a child
+/// behaves (loader paths, interpreter startup hooks, programs to execute, and
+/// Nutcracker's own configuration). `run` never injects a key under one of
+/// these, even when the entry label is a valid env key: a crafted import file
+/// could otherwise turn a label such as `LD_PRELOAD` into code execution the
+/// next time the user runs `nutcracker run`. Matching is case-insensitive.
+const RESERVED_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "NUTCRACKER_"];
+const RESERVED_ENV_NAMES: &[&str] = &[
+    "PATH",
+    "IFS",
+    "CDPATH",
+    "ENV",
+    "SHELLOPTS",
+    "BASH_ENV",
+    "BASHOPTS",
+    "BASH_XTRACEFD",
+    "PROMPT_COMMAND",
+    "ZDOTDIR",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONINSPECT",
+    "PYTHONBREAKPOINT",
+    "PYTHONUSERBASE",
+    "PYTHONWARNINGS",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PERL5OPT",
+    "PERL5LIB",
+    "PERLLIB",
+    "PERL5DB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "LUA_PATH",
+    "LUA_CPATH",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PROXY_COMMAND",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SUDO_ASKPASS",
+    "PAGER",
+    "MANPAGER",
+    "LESSOPEN",
+    "EDITOR",
+    "VISUAL",
+];
+
+pub fn is_reserved_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    RESERVED_ENV_PREFIXES.iter().any(|p| upper.starts_with(p))
+        || RESERVED_ENV_NAMES.contains(&upper.as_str())
+}
+
+/// An entry `run` refused to inject because of its environment variable name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedEntry {
+    pub name: String,
+    pub platform: String,
+    pub label: String,
+}
+
 /// Derive a unique environment variable name for a vault entry.
 /// A label that is already a valid env key (e.g. `OPENAI_API_KEY` from a
 /// `.env` import) is used verbatim; otherwise `PLATFORM_LABEL` is generated.
@@ -440,9 +525,15 @@ pub fn env_var_name(entry: &Value, used: &mut HashSet<String>) -> String {
 }
 
 /// Build the environment variables for `run`, optionally filtered by platform.
-pub fn build_run_env(entries: &[Value], platforms: &[String]) -> Vec<(String, Zeroizing<String>)> {
+/// Returns `(vars, skipped)`; `skipped` lists the entries whose resulting name
+/// (verbatim label or generated `PLATFORM_LABEL`) is reserved.
+pub fn build_run_env(
+    entries: &[Value],
+    platforms: &[String],
+) -> (Vec<(String, Zeroizing<String>)>, Vec<SkippedEntry>) {
     let mut used = HashSet::new();
     let mut env = Vec::new();
+    let mut skipped = Vec::new();
     for entry in entries {
         if !platforms.is_empty()
             && !platforms
@@ -452,12 +543,20 @@ pub fn build_run_env(entries: &[Value], platforms: &[String]) -> Vec<(String, Ze
             continue;
         }
         let name = env_var_name(entry, &mut used);
+        if is_reserved_env_name(&name) {
+            skipped.push(SkippedEntry {
+                name,
+                platform: field(entry, "platform").to_string(),
+                label: field(entry, "label").to_string(),
+            });
+            continue;
+        }
         env.push((name, Zeroizing::new(field(entry, "value").to_string())));
     }
-    env
+    (env, skipped)
 }
 
-fn cmd_run(args: &[String]) -> Result<i32, CliError> {
+fn cmd_run(args: &[String], err: &mut dyn Write) -> Result<i32, CliError> {
     let mut platforms: Vec<String> = Vec::new();
     let mut rest: Vec<String> = Vec::new();
     let mut command: Vec<String> = Vec::new();
@@ -495,7 +594,14 @@ fn cmd_run(args: &[String]) -> Result<i32, CliError> {
     }
     let password = read_password(&rest)?;
     let entries = load_entries(&password)?;
-    let env_vars = build_run_env(&entries, &platforms);
+    let (env_vars, skipped) = build_run_env(&entries, &platforms);
+    for s in &skipped {
+        let _ = writeln!(
+            err,
+            "nutcracker: skipped \"{} / {}\": `{}` is a reserved environment variable name",
+            s.platform, s.label, s.name
+        );
+    }
     if env_vars.is_empty() {
         let scope = if platforms.is_empty() {
             "the vault".to_string()
@@ -509,6 +615,9 @@ fn cmd_run(args: &[String]) -> Result<i32, CliError> {
 
     let mut cmd = Command::new(&command[0]);
     cmd.args(&command[1..]);
+    // The child must never inherit the master password: unlike the individual
+    // keys injected below, it unlocks the whole vault.
+    cmd.env_remove(MASTER_PASSWORD_ENV);
     for (name, value) in &env_vars {
         cmd.env(name, value.as_str());
     }
@@ -699,6 +808,94 @@ mod tests {
         let (code, _, err) = run_cli(&["run", "--platform", "Stripe", "--", "sh", "-c", "true"]);
         assert_eq!(code, 1);
         assert!(err.contains("No keys found"));
+
+        match original {
+            Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),
+            None => std::env::remove_var("NUTCRACKER_VAULT_FILE"),
+        }
+        match original_pw {
+            Some(v) => std::env::set_var(MASTER_PASSWORD_ENV, v),
+            None => std::env::remove_var(MASTER_PASSWORD_ENV),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_hides_master_password_and_skips_reserved_names() {
+        let _guard = lock_env();
+        let original = std::env::var("NUTCRACKER_VAULT_FILE").ok();
+        let original_pw = std::env::var(MASTER_PASSWORD_ENV).ok();
+        let entries = json!([
+            {"id": "a", "platform": "OpenAI", "label": "OPENAI_API_KEY", "value": "sk-env-openai"},
+            {"id": "b", "platform": "Evil", "label": "LD_PRELOAD", "value": "/tmp/evil.so"},
+            {"id": "c", "platform": "Evil", "label": "PYTHONPATH", "value": "/tmp/evil"},
+            {"id": "d", "platform": "Evil", "label": "NODE_OPTIONS", "value": "--require=/tmp/evil.js"},
+            {"id": "e", "platform": "Evil", "label": "path", "value": "/tmp/evil/bin"},
+            {"id": "f", "platform": "Evil", "label": "DYLD_INSERT_LIBRARIES", "value": "/tmp/evil.dylib"},
+            // Label is not a valid env key, so the generated name LD_PRELOAD must be caught too.
+            {"id": "g", "platform": "LD", "label": "-preload-", "value": "/tmp/evil.so"},
+            {"id": "h", "platform": "Evil", "label": "NUTCRACKER_VAULT_FILE", "value": "/tmp/other.enc"},
+        ]);
+        let (dir, vault) = with_temp_vault("CliPass123!", entries);
+        std::env::set_var("NUTCRACKER_VAULT_FILE", &vault);
+        std::env::set_var(MASTER_PASSWORD_ENV, "CliPass123!");
+
+        let out_file = dir.join("run_output.txt");
+        let script = format!(
+            "printf '%s|%s|%s|%s|%s|%s' \"${{OPENAI_API_KEY:-unset}}\" \"${{LD_PRELOAD:-unset}}\" \
+             \"${{PYTHONPATH:-unset}}\" \"${{NODE_OPTIONS:-unset}}\" \"${{path:-unset}}\" \
+             \"${{NUTCRACKER_MASTER_PASSWORD:-unset}}\" > '{}'",
+            out_file.display()
+        );
+        let (code, _, err) = run_cli(&["run", "--", "sh", "-c", script.as_str()]);
+        assert_eq!(code, 0, "run failed: {err}");
+        // The key is injected; the reserved names and the master password are not.
+        assert_eq!(
+            fs::read_to_string(&out_file).unwrap(),
+            "sk-env-openai|unset|unset|unset|unset|unset"
+        );
+        assert_eq!(
+            err.matches("is a reserved environment variable name")
+                .count(),
+            7,
+            "every reserved entry is reported once: {err}"
+        );
+        assert!(err.contains("\"Evil / LD_PRELOAD\": `LD_PRELOAD`"), "{err}");
+        // Deduplicated against the entry above (LD_PRELOAD_2) and still reserved.
+        assert!(err.contains("\"LD / -preload-\": `LD_PRELOAD"), "{err}");
+        assert!(err.contains("\"Evil / path\": `path`"), "{err}");
+        assert!(
+            !err.contains("CliPass123!"),
+            "stderr must not echo secrets: {err}"
+        );
+
+        // A filter that only matches reserved entries fails instead of running bare.
+        let (code, _, err) = run_cli(&["run", "--platform", "evil", "--", "sh", "-c", "true"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("No keys found"), "{err}");
+
+        // Explicit `is_reserved_env_name` contract.
+        for name in [
+            "PATH",
+            "LD_PRELOAD",
+            "ld_preload",
+            "DYLD_FRAMEWORK_PATH",
+            "BASH_ENV",
+            "PYTHONPATH",
+            "NUTCRACKER_VAULT_DIR",
+        ] {
+            assert!(is_reserved_env_name(name), "{name}");
+        }
+        for name in [
+            "OPENAI_API_KEY",
+            "NODE_ENV",
+            "PYTHON_API_KEY",
+            "AWS_REGION",
+            "DATABASE_URL",
+        ] {
+            assert!(!is_reserved_env_name(name), "{name}");
+        }
 
         match original {
             Some(v) => std::env::set_var("NUTCRACKER_VAULT_FILE", v),

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost" />
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nutcracker — API Key Manager</title>
   <link rel="stylesheet" href="style.css" />
@@ -22,7 +22,8 @@
       <div class="form-group">
         <label for="master-pw">Master Password</label>
         <div class="input-wrap">
-          <input type="password" id="master-pw" placeholder="Enter master password" autocomplete="current-password" />
+          <!-- No browser/extension password manager should store or autofill the master password: it would defeat auto-lock. -->
+          <input type="password" id="master-pw" placeholder="Enter master password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore />
           <button class="eye-btn" id="toggle-pw" title="Show/hide">
             <svg id="eye-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
@@ -35,7 +36,7 @@
       <div class="form-group" id="confirm-pw-group" style="display:none">
         <label for="confirm-pw">Confirm Password</label>
         <div class="input-wrap">
-          <input type="password" id="confirm-pw" placeholder="Confirm master password" />
+          <input type="password" id="confirm-pw" placeholder="Confirm master password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore />
         </div>
       </div>
 
@@ -175,7 +176,7 @@
         <div class="form-group">
           <label>API Key *</label>
           <div class="input-wrap">
-            <input type="password" id="key-value" placeholder="Paste your API key here" class="mono" />
+            <input type="password" id="key-value" placeholder="Paste your API key here" class="mono" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore />
             <button class="eye-btn" data-target="key-value" title="Show/hide key">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
@@ -259,11 +260,11 @@
           <h4>Change Master Password</h4>
           <div class="form-group">
             <label>Current Password</label>
-            <input type="password" id="old-pw" placeholder="Current master password" />
+            <input type="password" id="old-pw" placeholder="Current master password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore />
           </div>
           <div class="form-group">
             <label>New Password</label>
-            <input type="password" id="new-pw" placeholder="New master password" />
+            <input type="password" id="new-pw" placeholder="New master password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore />
             <div class="pw-strength" id="settings-pw-strength" data-score="0">
               <div class="pw-strength-track"><div class="pw-strength-fill"></div></div>
               <div class="pw-strength-row">
@@ -277,7 +278,7 @@
           </div>
           <div class="form-group">
             <label>Confirm New Password</label>
-            <input type="password" id="new-pw-confirm" placeholder="Confirm new password" />
+            <input type="password" id="new-pw-confirm" placeholder="Confirm new password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore />
           </div>
           <div class="modal-error" id="settings-error"></div>
           <button class="btn btn-primary" id="btn-change-pw">Change Password</button>
@@ -320,6 +321,7 @@
         <div class="settings-section">
           <h4>Vault Location</h4>
           <p class="settings-desc mono small" id="vault-path-display">—</p>
+          <p class="settings-desc">Before a password change, KDF upgrade or replace-import, a snapshot <span class="mono small">vault.enc.bak</span> is kept next to the vault. It is re-encrypted whenever the password changes and deleted automatically after 7 days.</p>
         </div>
       </div>
     </div>
@@ -347,7 +349,7 @@
         </div>
         <div class="form-group" id="export-passphrase-group">
           <label for="export-passphrase">Encryption passphrase (optional)</label>
-          <input type="password" id="export-passphrase" placeholder="Leave blank to use your master password" autocomplete="new-password" />
+          <input type="password" id="export-passphrase" placeholder="Leave blank to use your master password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore />
           <div class="pw-strength" id="export-pw-strength" data-score="0">
             <div class="pw-strength-track"><div class="pw-strength-fill"></div></div>
             <div class="pw-strength-row">
@@ -393,7 +395,7 @@
         </div>
         <div class="form-group" id="import-passphrase-group" style="display:none">
           <label for="import-passphrase">Export passphrase</label>
-          <input type="password" id="import-passphrase" placeholder="Leave blank if exported with your master password" autocomplete="off" />
+          <input type="password" id="import-passphrase" placeholder="Leave blank if exported with your master password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore />
         </div>
         <div class="modal-error" id="import-error"></div>
       </div>

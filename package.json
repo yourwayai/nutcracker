@@ -1,12 +1,13 @@
 {
   "name": "nutcracker",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "API Key Manager - Securely manage your platform API keys",
   "homepage": "https://ntcrkr.app.tc/",
   "main": "src/server.py",
   "scripts": {
     "start": "python3 src/server.py",
-    "build": "mkdir -p dist && cp -r website/. dist/"
+    "build": "mkdir -p dist && cp -r website/. dist/",
+    "tauri": "tauri"
   },
   "keywords": [
     "api",
@@ -15,5 +16,8 @@
     "security"
   ],
   "author": "milong",
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
 }

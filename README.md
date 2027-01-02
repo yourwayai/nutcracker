@@ -43,8 +43,8 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 - **Military-Grade Cryptography**:
   - **AES-256-GCM** authenticated symmetric encryption.
   - **Argon2id** key derivation (memory-hard, 19 MiB / 2 passes) for all new and changed vaults, with **PBKDF2-HMAC-SHA256** (310,000 iterations) kept for legacy vaults. Legacy vaults unlock normally and can be upgraded to Argon2id in one click from Settings (changing the master password also upgrades automatically).
-  - Versioned vault header (`NCKV` v2) with self-describing KDF parameters; identical format in the Rust core and Python fallback.
-  - POSIX `0600` strict file permissions and atomic write/swap to eliminate vault corruption risks; a `vault.enc.bak` snapshot (also `0600`) is kept before password changes, KDF upgrades and replace-mode imports.
+  - Versioned vault header (`NCKV` v3) with self-describing KDF parameters, authenticated as AES-GCM AAD, so a tampered header (e.g. weakened Argon2id parameters or a relabelled version byte) fails authentication instead of being parsed as genuine. v2 files upgrade automatically on the next save; legacy PBKDF2 vaults via the one-click upgrade. Identical format in the Rust core and Python fallback.
+  - POSIX `0600` strict file permissions and atomic write/swap to eliminate vault corruption risks; a `vault.enc.bak` snapshot (also `0600`) is taken before password changes, KDF upgrades and replace-mode imports. The snapshot is re-encrypted whenever the master password or KDF changes (so a superseded password never keeps unlocking a copy of the vault) and is deleted automatically after 7 days.
 - **Modern Dark UI**:
   - Preset platform categories with icons and brand colors (OpenAI, Anthropic, AWS, GitHub, Stripe, Google, Groq, and more) plus custom categories; new entries are auto-categorized.
   - Instant fuzzy search across platform, label, category, and notes; favorites pinned to the top and a Recently Used view sorted by last use.
@@ -56,7 +56,7 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
   - Global hotkey **Ctrl/Cmd+Shift+N** and system tray: show/hide instantly; closing the window hides it to tray instead of quitting.
   - Configurable idle auto-lock (1 / 5 / 15 / 30 minutes or never); locks immediately when the window is hidden or the page becomes invisible.
   - Locks automatically when the OS screen locks (macOS) or the machine wakes from sleep/suspend (all platforms).
-  - Copied keys are wiped from the clipboard after 30 seconds; locking also clears the clipboard immediately.
+  - Copied keys are wiped from the clipboard after 30 seconds (a value you copied elsewhere in the meantime is left alone); locking also clears the clipboard immediately. In the desktop app the clipboard is handled natively, so this also works while the window is hidden or unfocused. Browsers refuse clipboard writes from unfocused tabs, so in the Python/browser mode the wipe is best-effort. Clipboard managers (Raycast, Maccy, Alfred, …) may still keep their own history.
   - In-page shortcuts: **Ctrl/Cmd+Shift+K** focuses search, **Ctrl/Cmd+Shift+L** locks the vault (available in both native and browser modes).
 - **Dual Runtime & Cross-Platform Compatibility**:
   - Runs natively on **macOS (Apple Silicon & Intel)** and **Linux (x86_64)**.
@@ -68,17 +68,23 @@ Most API keys for modern AI platforms and cloud services (OpenAI, Anthropic, Gem
 
 ### 1. Prebuilt Packages (Direct Download)
 
-Installers for the latest release (**v0.5.0**) are built automatically by GitHub Actions on every `v*` tag and attached to GitHub Releases:
+Installers for the latest release (**v0.6.0**) are built automatically by GitHub Actions on every `v*` tag and attached to GitHub Releases:
 
 - **macOS (Apple Silicon / arm64)**:
-  - 📀 [Nutcracker-v0.5.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.dmg) — Drag into `Applications` to install.
-  - 📦 [Nutcracker-v0.5.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-arm64.zip) — Portable archive.
+  - 📀 [Nutcracker-v0.6.0-arm64.dmg](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/Nutcracker-v0.6.0-arm64.dmg) — Drag into `Applications` to install.
+  - 📦 [Nutcracker-v0.6.0-arm64.zip](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/Nutcracker-v0.6.0-arm64.zip) — Portable archive.
 - **Linux (x86_64)**:
-  - 🐧 [nutcracker_0.5.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/nutcracker_0.5.0_amd64.deb) — `sudo dpkg -i nutcracker_0.5.0_amd64.deb`
-  - 📦 [Nutcracker-v0.5.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/Nutcracker-v0.5.0-linux-x86_64.tar.gz) — Portable binary with README and LICENSE.
-- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.5.0/SHA256SUMS.txt) — Checksums for all release assets.
+  - 🐧 [nutcracker_0.6.0_amd64.deb](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/nutcracker_0.6.0_amd64.deb) — `sudo dpkg -i nutcracker_0.6.0_amd64.deb`
+  - 📦 [Nutcracker-v0.6.0-linux-x86_64.tar.gz](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/Nutcracker-v0.6.0-linux-x86_64.tar.gz) — Portable binary with README and LICENSE.
+- 🔐 [SHA256SUMS.txt](https://github.com/yourwayai/nutcracker/releases/download/v0.6.0/SHA256SUMS.txt) — Checksums for all release assets. Verify with `shasum -a 256 -c SHA256SUMS.txt` (macOS) or `sha256sum -c SHA256SUMS.txt` (Linux). Starting with v0.6.0, the release workflow also signs the checksum file keylessly and records the signature in the Rekor transparency log; when `SHA256SUMS.txt.sig` and `SHA256SUMS.txt.pem` are attached to the release, verify them with:
+  ```bash
+  cosign verify-blob \
+    --certificate-identity https://github.com/yourwayai/nutcracker/.github/workflows/release.yml \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --signature SHA256SUMS.txt.sig --certificate SHA256SUMS.txt.pem SHA256SUMS.txt
+  ```
 
-> **macOS Gatekeeper note**: release builds are not yet code-signed/notarized, so the first launch may show "Apple cannot check it for malicious software". Open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/Nutcracker.app`, then launch again. You can verify downloads against `SHA256SUMS.txt`.
+> **macOS Gatekeeper note**: release builds are not yet code-signed/notarized — the release workflow signs and notarizes automatically once the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` repository secrets are configured — so the first launch may show "Apple cannot check it for malicious software". Prefer **System Settings → Privacy & Security → Open Anyway** for this one app, after verifying the download against `SHA256SUMS.txt`. `xattr -dr com.apple.quarantine /Applications/Nutcracker.app` also works but disables Gatekeeper's check for the whole bundle, so only use it once the checksum has been verified.
 
 ### 2. Run from Source
 
@@ -100,7 +106,7 @@ cargo run --release --manifest-path src-tauri/Cargo.toml
 
 ### 3. First-Time Setup
 
-1. On initial launch, set your **Master Password** (minimum 8 characters).
+1. On initial launch, set your **Master Password** (minimum 10 characters).
 2. Add your API keys categorized by platform.
 3. Use the search bar for fast retrieval and click **Copy** whenever you need to use an API key in your code.
 4. Use the global hotkey **Ctrl/Cmd+Shift+N** or the tray icon to recall Nutcracker instantly; press **Lock** when done.
@@ -139,6 +145,7 @@ printf '%s' "$PW" | nutcracker list --password-stdin
 ```
 
 - **Environment variable names**: a label that is already a valid env key (e.g. `OPENAI_API_KEY` from a `.env` import) is used verbatim; otherwise `PLATFORM_LABEL` is generated (e.g. `GITHUB_PROD_TOKEN`), with `_2`, `_3` suffixes on collisions.
+- **Reserved names are never injected**: an entry whose variable name would change how the child process or its interpreter behaves (`LD_*`, `DYLD_*`, `PATH`, `PYTHONPATH`, `NODE_OPTIONS`, `BASH_ENV`, `NUTCRACKER_*`, …) is skipped with a warning on stderr, so a crafted import file cannot turn a label into code execution. `run` also strips `NUTCRACKER_MASTER_PASSWORD` from the child's environment: the master password unlocks the whole vault and must not reach the tools you launch. Prefer `--platform` so a command only receives the keys it needs.
 - **Exit codes**: `0` success, `1` runtime/auth error, `2` usage error, `3` no match, `4` ambiguous match (candidates are printed to stderr).
 - **Cross-process locking**: every vault operation takes an advisory `flock` on `vault.enc.lock` (shared for CLI reads, exclusive for desktop/Python writes), so the desktop app, the Python server and the CLI can safely share one vault.
 
@@ -160,7 +167,7 @@ python3 -m pip install playwright && python3 -m playwright install chromium
 python3 tests/e2e_smoke.py
 ```
 
-**Key Test Coverage (72 Test Cases: 44 Python + 28 Rust):**
+**Key Test Coverage (77 Test Cases: 45 Python + 32 Rust):**
 - **Zero-Pollution Test Isolation**: Tests run in an isolated temporary directory with dynamic ephemeral port allocation (`find_free_port()`), guaranteeing zero collision and zero impact on your production `~/.nutcracker/vault.enc`.
 - **Intelligent Headless Auto-Detection**: Validates CLI `--headless` flag and environment auto-detection across CI, non-TTY pipes, and headless servers without graphical displays.
 - **Standardized API Error Codes**: Structured `{ ok: false, code: "...", error: "..." }` responses aligned across Python and Rust (`AUTH_FAILED`, `VAULT_CORRUPTED`, `VAULT_NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_ARGUMENT`).

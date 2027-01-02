@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Third-party actions are pinned to the commit behind the listed tag; update
+# the SHA and the comment together (git ls-remote <repo> <tag>^{}).
 jobs:
   test:
     name: Test Suite (Python + Rust + API)
@@ -13,15 +18,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
 
@@ -32,12 +37,20 @@ jobs:
         run: ruff check src tests
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
 
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@a2fdd677630c88adbad3e145a1f770568e5a8dec # cargo-audit
+
+      # Fails the build on any RustSec advisory (including yanked crates) in the
+      # committed lockfile, before the slower compile/test steps run.
+      - name: Audit Rust dependencies (RustSec)
+        run: cargo audit --file src-tauri/Cargo.lock
+
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
 

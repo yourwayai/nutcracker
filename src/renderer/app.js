@@ -34,6 +34,11 @@ const IS_TAURI = Boolean(getTauriInvoke());
 const IDLE_LOCK_MS = 5 * 60 * 1000;
 const CLIPBOARD_CLEAR_MS = 30 * 1000;
 const IDLE_STORAGE_KEY = 'nutcracker.idleTimeoutMs';
+// Mirrors MIN_PASSWORD_LEN in src-tauri/src/main.rs and src/server.py.
+const MIN_PASSWORD_LEN = 10;
+// Current on-disk vault format (src-tauri/src/crypto.rs); older files are
+// offered an upgrade because their header is not authenticated.
+const VAULT_FORMAT_LATEST = 3;
 
 function errorMessage(e) {
   if (e == null) return 'Unknown error';
@@ -164,18 +169,19 @@ const vault = {
     }
     return api.post('/api/vault/migrate', { password: pw });
   },
-  async kdf() {
+  // KDF ("argon2id" | "pbkdf2-sha256") and format version of the on-disk vault.
+  async info() {
     const inv = getTauriInvoke();
     if (inv) {
       try {
-        const kdf = await inv('vault_kdf');
-        return { ok: true, kdf };
+        const [kdf, format] = await Promise.all([inv('vault_kdf'), inv('vault_format')]);
+        return { ok: true, kdf, format };
       } catch (e) {
         return { ok: false, error: errorMessage(e) };
       }
     }
     const res = await api.get('/api/status').catch(() => null);
-    if (res && typeof res.kdf === 'string') return { ok: true, kdf: res.kdf };
+    if (res && typeof res.kdf === 'string') return { ok: true, kdf: res.kdf, format: res.format };
     return { ok: false, error: (res && res.error) || 'Unknown KDF' };
   },
   async getPath() {
@@ -364,7 +370,14 @@ function restartIdleTimer() {
   }
 }
 
-function clearClipboard() {
+async function clearClipboard() {
+  const inv = getTauriInvoke();
+  if (inv) {
+    // Native clear: works while the window is hidden or unfocused, where the
+    // browser clipboard API refuses the write.
+    try { await inv('clear_clipboard'); } catch (_) {}
+    return;
+  }
   try {
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText('').catch(() => {});
@@ -380,6 +393,22 @@ function scheduleClipboardClear() {
     clearClipboard();
     clipboardTimer = null;
   }, CLIPBOARD_CLEAR_MS);
+}
+
+// In the desktop app the Rust side writes the clipboard and arms its own timed
+// wipe, so the key is cleared even after the window loses focus. Browsers refuse
+// clipboard writes from unfocused tabs, so there the JS timer is best-effort.
+async function copyText(text) {
+  const inv = getTauriInvoke();
+  if (inv) {
+    await inv('copy_to_clipboard', { text });
+    return;
+  }
+  if (!navigator.clipboard?.writeText) {
+    throw new Error('Clipboard is unavailable in this context.');
+  }
+  await navigator.clipboard.writeText(text);
+  scheduleClipboardClear();
 }
 
 // ─── Screen switching ─────────────────────────────────────────────────────────
@@ -512,8 +541,8 @@ async function handleAuth() {
 
   if (!exists) {
     const confirm = document.getElementById('confirm-pw').value.trim();
-    if (pw.length < 8) {
-      errEl.textContent = 'Password must be at least 8 characters.';
+    if (pw.length < MIN_PASSWORD_LEN) {
+      errEl.textContent = `Password must be at least ${MIN_PASSWORD_LEN} characters.`;
       btn.disabled = false; spinner.style.display = 'none'; btnText.style.display = '';
       return;
     }
@@ -570,8 +599,36 @@ function lockVault() {
   selectionMode = false;
   selectedIds.clear();
   deleteTarget = null;
+  scrubSecrets();
   showScreen('screen-auth');
   initAuth();
+}
+
+// Hidden screens and modals keep whatever was rendered or typed in them, so
+// locking also empties every element and variable that may hold a secret.
+const SECRET_MARKUP_IDS = ['key-grid', 'view-list', 'category-list', 'confirm-message', 'toast'];
+const SECRET_TEXT_IDS = [
+  'view-platform', 'view-platform-val', 'view-category-val', 'view-label-val',
+  'view-key-val', 'view-notes-val', 'view-date-val', 'view-lastused-val',
+];
+const SECRET_INPUT_IDS = [
+  'key-value', 'key-notes', 'key-platform', 'key-category', 'key-label',
+  'old-pw', 'new-pw', 'new-pw-confirm', 'export-passphrase', 'import-passphrase',
+  'import-file', 'export-path', 'search-input',
+];
+const PASSWORD_INPUT_IDS = [
+  'key-value', 'old-pw', 'new-pw', 'new-pw-confirm', 'export-passphrase', 'import-passphrase',
+];
+
+function scrubSecrets() {
+  SECRET_MARKUP_IDS.forEach(id => { document.getElementById(id).innerHTML = ''; });
+  SECRET_TEXT_IDS.forEach(id => { document.getElementById(id).textContent = ''; });
+  SECRET_INPUT_IDS.forEach(id => { document.getElementById(id).value = ''; });
+  PASSWORD_INPUT_IDS.forEach(id => { document.getElementById(id).type = 'password'; });
+  importFileText = null;
+  editingId = null;
+  viewingId = null;
+  keyRevealed = false;
 }
 
 document.getElementById('btn-lock').addEventListener('click', lockVault);
@@ -774,13 +831,8 @@ function escHtml(str) {
 function copyKey(id) {
   const entry = vaultData.entries.find(e => e.id === id);
   if (!entry) return;
-  if (!navigator.clipboard?.writeText) {
-    showToast('Clipboard is unavailable in this context.', 'error');
-    return;
-  }
-  navigator.clipboard.writeText(entry.value).then(async () => {
+  copyText(entry.value).then(async () => {
     showToast('API key copied to clipboard', 'success');
-    scheduleClipboardClear();
     const prevUsed = entry.lastUsedAt;
     entry.lastUsedAt = new Date().toISOString();
     const ok = await saveVault();
@@ -1060,7 +1112,7 @@ document.getElementById('btn-change-pw').addEventListener('click', async () => {
   const errEl   = document.getElementById('settings-error');
 
   if (!oldPw || !newPw) { errEl.textContent = 'All fields are required.'; return; }
-  if (newPw.length < 8) { errEl.textContent = 'New password must be at least 8 characters.'; return; }
+  if (newPw.length < MIN_PASSWORD_LEN) { errEl.textContent = `New password must be at least ${MIN_PASSWORD_LEN} characters.`; return; }
   if (newPw !== confirmPw) { errEl.textContent = 'New passwords do not match.'; return; }
   errEl.textContent = '';
 
@@ -1083,34 +1135,41 @@ async function refreshKdfInfo() {
   const btn = document.getElementById('btn-migrate-kdf');
   const note = document.getElementById('vault-kdf-note');
   if (!label || !btn) return;
-  const res = await vault.kdf();
+  const res = await vault.info();
   if (!res.ok) {
     label.textContent = 'Unknown';
     btn.style.display = 'none';
     if (note) note.textContent = 'Could not determine how this vault is encrypted.';
     return;
   }
-  const legacy = res.kdf !== 'argon2id';
-  label.textContent = KDF_LABELS[res.kdf] || res.kdf;
-  btn.style.display = legacy ? '' : 'none';
+  const legacyKdf = res.kdf !== 'argon2id';
+  const oldFormat = typeof res.format === 'number' && res.format < VAULT_FORMAT_LATEST;
+  label.textContent = (KDF_LABELS[res.kdf] || res.kdf) + (oldFormat ? ` · format v${res.format}` : '');
+  btn.style.display = legacyKdf || oldFormat ? '' : 'none';
   btn.disabled = false;
+  btn.textContent = legacyKdf ? 'Upgrade to Argon2id' : 'Upgrade vault format';
   if (note) {
-    note.textContent = legacy
+    note.textContent = legacyKdf
       ? 'This vault uses the legacy key derivation function. Upgrade to Argon2id — your keys stay intact and only the vault file is re-encrypted.'
-      : 'Your vault is protected with Argon2id, the recommended memory-hard key derivation function.';
+      : oldFormat
+        ? 'This vault file predates format v3, whose header is authenticated against tampering. Upgrade — your keys stay intact and only the vault file is re-encrypted.'
+        : 'Your vault is protected with Argon2id, the recommended memory-hard key derivation function.';
   }
 }
 
 document.getElementById('btn-migrate-kdf').addEventListener('click', async () => {
   const btn = document.getElementById('btn-migrate-kdf');
   btn.disabled = true;
+  const wasLegacyKdf = document.getElementById('vault-kdf-display').textContent.includes('PBKDF2');
   const res = await vault.migrate(masterPassword);
   if (!res.ok) {
     btn.disabled = false;
     showToast('Upgrade failed: ' + res.error, 'error');
     return;
   }
-  if (res.migrated) showToast('Vault upgraded to Argon2id.', 'success');
+  if (res.migrated) {
+    showToast(wasLegacyKdf ? 'Vault upgraded to Argon2id.' : 'Vault format upgraded.', 'success');
+  }
   await refreshKdfInfo();
 });
 
@@ -1155,8 +1214,8 @@ document.getElementById('btn-confirm-export').addEventListener('click', async ()
   const errEl = document.getElementById('export-error');
   const exportPath = dest || undefined;
   errEl.textContent = '';
-  if (encrypted && passphrase && passphrase.length < 8) {
-    errEl.textContent = 'Export passphrase must be at least 8 characters.';
+  if (encrypted && passphrase && passphrase.length < MIN_PASSWORD_LEN) {
+    errEl.textContent = `Export passphrase must be at least ${MIN_PASSWORD_LEN} characters.`;
     return;
   }
   const res = await vault.export(masterPassword, exportPath, encrypted, encrypted ? passphrase : '');
